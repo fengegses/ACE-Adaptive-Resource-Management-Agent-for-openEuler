@@ -1,82 +1,127 @@
-# eval 评测与数据交付
+# eval/ — 评测与数据交付
 
-C 负责裸机环境、真实测试执行、数据采集和结果报告。本目录保留评测脚本与结果处理工具。当前进度是 V6 首次裸机完整联调取得 23/23 PASS，已上传联调报告和整理数据；正式性能采集方案仍待对齐。
+版本：2026-12-18；本次同步 main 902ac83 中的评测实现，依据 `docs/methodology.md` v0.5、`docs/interface.md` v0.6 与 Issue #12。
 
-## 当前进度与资料
+本目录负责 workload 执行、原始数据整理、统计汇总和图表生成。性能结论必须来自可追溯的 `measured=true` 原始数据；skeleton 占位数据不得进入报告。操作步骤见 [执行手册](README-执行手册.md)，当前完成状态与待办见 [STATUS.md](STATUS.md)。
 
-2026-12-18，在 openEuler 24.03 LTS-SP3、Linux 6.12.119、SCX v1.0.10 环境完成 V6 独立工具联调。它覆盖八项前置、一次 Agent 闭环、四组线程诊断、九轮业务试跑及清理，共 23 项。
+**V6 独立工具已完成首次裸机 23 项联调，归档复核通过。本分支正式 harness 的 Agent 逐轮生命周期仍未接通，不能把两者视为同一套已验收入口。**
 
-- Windows 匹配归档复核返回 0，429 份原始文件摘要一致。
-- 程序末读显示 sched_ext 为 disabled、无活动 ops，Observer 恢复并产生新记录，原 no_turbo 值恢复，私有 scope 和 socket 已移除。
-- 现场照片未记录原 shell 退出码及退出后独立人工读回，保留缺证；离线复核退出码不能替代原运行退出码。
-- 九轮业务每格仅一次，数据用于联调和问题定位，不计入正式性能样本。
+本分支 docs/methodology.md 和 docs/interface.md 仍为较早副本。当前协议依据为[本次同步来源中的方法学](https://github.com/fengegses/project3328599/blob/902ac83fb404911fee878d076a008795e84f7569/docs/methodology.md)与[接口](https://github.com/fengegses/project3328599/blob/902ac83fb404911fee878d076a008795e84f7569/docs/interface.md)，未将分支内旧副本视为最新。
 
-| 资料 | 内容 |
-| --- | --- |
-| [可编辑 Word 报告](../docs/experiments/v6/裸机联调结果（报告&分析）.docx) | 完整结果、分析、图表与限制 |
-| [rounds.csv](../docs/experiments/v6/data/rounds.csv) | loop、四组诊断和九轮业务的 14 轮指标 |
-| [comparison.csv](../docs/experiments/v6/data/comparison.csv) | 九轮业务相对默认模式的指标变化 |
-| [agent.csv](../docs/experiments/v6/data/agent.csv) | 八轮 Agent 的分类统计与质量 |
-| [actions.csv](../docs/experiments/v6/data/actions.csv) | 14 次实际策略请求 |
-| [windows.csv](../docs/experiments/v6/data/windows.csv) | 301 个实际消费的分类窗口 |
-| [tools.csv](../docs/experiments/v6/data/tools.csv) | 工具命令、起止时间及退出码 |
+## 1. 环境分层与数据边界
 
-候选入口 SHA256 为 `a0bbd4394f7d5086623310f33ccbead0da9f3de5599bb07739b5db888a069011`，载荷 SHA256 为 `daf2265ecb267f0f97ebdc677e8d0a77bc359ac1bb4bf13b6ad45db98d0d5cfa`。这些是文件摘要。V6 锁定团队对象为 `3a1dd8aed032f081d275c22910f5dee1dc2e257a`。报告和六张 CSV 的归档提交为 `e359916`。
+| 环境 | 目标环境 | 用途 | 数据用途 |
+| --- | --- | --- | --- |
+| L1 | Docker：Ubuntu 26.04 宿主 + openEuler 24.03 用户态 | Agent 功能闭环、契约与异常路径 | 趋势参考 |
+| L2-bare | openEuler 24.03-SP3 + Linux 6.12.119 裸机 | 三基线性能、真实 sched_ext、主数据采集 | **主数据唯一来源** |
+| L2-vm | openEuler 24.03-SP3 + Linux 6.12.119 OVA | 联调预演、三类 workload 冒烟 | 趋势参考 |
+| L2-stock | openEuler 24.03-SP3 原生 6.6 | E_NOT_SUPPORTED 与降级兼容 | 兼容性证据 |
+| L3 | Ubuntu 26.04 + Linux 6.12.119 | 跨发行版单 workload smoke | 附录 |
 
-实际入口、离线依赖和完整原始日志由 C 保留。本分支当前未纳入 V6 独立控制器，不能通过执行本分支旧脚本复现“23 项 V6”。
+L2-bare 的 CPU 拓扑、P-core cpuset、governor、turbo、SwapUsed 和 scx 版本必须以数据机现场采集为准。不得把其他机器的 0-15 直接复制到 L2-bare。L2-vm、L3 的数据不得替代 L2-bare 主数据。
 
-## 正式比较的实验线
+## 2. 交付物与实际指标
 
-按团队 [main 方法学 v0.5 的固定版本](https://github.com/fengegses/project3328599/blob/902ac83fb404911fee878d076a008795e84f7569/docs/methodology.md)说明目标。该引用用于说明依据，不表示本分支已经合入对应代码或协议。
+- `workloads/`：`latency.sh`、`throughput.sh`、`mixed.sh` 及对应 Python runner。
+- `run_all.sh`：统一入口。一次执行顺序跑 latency、throughput、mixed 三类 workload，每类各自 `--reps` 轮并产出独立目录；当前没有单 workload 选择参数。
+- `summarize.py`：生成环境指纹、合并每轮结果、计算 median / IQR。
+- `plots/make_plots.py`：从 `summary.json` 生成图表；非 measured 结果不出图。
+- `README-执行手册.md`：L2-bare 数据机执行步骤；`README-运行说明.md`：P1-0/D7/附录回执模板。
 
-| 实验线 | 配置 | 用途 |
+| workload | 实现 | 当前代码实际输出 |
 | --- | --- | --- |
-| 基线 A | 同机 openEuler 24.03 SP3、6.12.119，sched_ext 不加载，默认 EEVDF | 主性能基准 |
-| 基线 B | 同机同内核，固定 scx_rusty，全程不切换 | 区分固定策略与自适应选择的效果 |
-| 自适应 | 同机同内核，Agent 根据真实观测选择策略 | 验证动态选择的效果 |
-| 基线 C | openEuler 原生 6.6，L2-stock | 兼容性与降级证据，不进入主性能比较 |
+| latency | nginx + wrk2（默认 2500 rps、8 threads、64 connections） | `p50_us`、`p99_us`、`p999_us`、`error_rate`、`socket_timeout_count`、`requests` |
+| throughput | 固定 600 文件 C 源码树 `make -j<N>` 并行编译 | `duration_s`、`cpu_util`、`cpu_util_scope`、`cpu_busy_cores`、`cpuset_cores`、`total_cores`、`jobs` |
+| mixed | sysbench CPU + redis-benchmark | `redis_p50_us`、`throughput_eps`、`ctx_switch_count`、`elapsed_s`、`redis_elapsed_s` |
 
-主数据来自 C 的 L2-bare；L2-vm 是预演，Ubuntu L3 是跨发行版附录。不同内核的 EEVDF 不完全可比，主结论以基线 A 为准，6.6 只作兼容性对照。
+注意：mixed runner 输出 `redis_p50_us`，不是 p99；mixed 当前按 methodology §4 的 v1 口径执行（redis 无预热、只记 GET、ctx 全窗口仅趋势）。latency 的 `error_rate = non2xx / requests`，`socket_timeout_count` 解析自 wrk2 `Socket errors: ... timeout N`；旧字段 `timeout_rate` 已移除。throughput 的 `jobs` 取 `--cpuset` 内的逻辑 CPU 数，不再取全机 CPU 数；`cpu_util` 为 **system-wide** 口径（分母 `/proc/stat` 全系统），`cpu_util_scope` 标记为 `system-wide`。
 
-正式主矩阵为三类业务 × A、B、自适应 × 每格至少五次，共至少 45 个有效样本。预热、失败及提前停止分别保留。6.6 最小兼容冒烟单独安排，无法启动时记录 BLOCKED 并协调 A 承接，不用它阻塞主数据机上的其他工作。旧基线 A 数据先核版本与口径，再决定能否复用。
+## 3. 统一入口与参数
 
-## 本分支现有工具的实际状态
+~~~bash
+./eval/run_all.sh \
+  --profile l2-bare \
+  --baseline a \
+  --mode real \
+  --reps 5 \
+  --cpuset "$P_CPUSET"
+~~~
 
-以下描述来自当前 eval 分支代码，不能视为正式采集已获许可。
-
-| 文件 | 当前能力与边界 |
+| 参数 | 含义 |
 | --- | --- |
-| [run_all.sh](run_all.sh) | 支持 --profile l1、l2、l3，--baseline a、b、c，--adaptive，--reps，--mode skeleton 或 real。默认 skeleton，profile 默认 l3；当前不接受 l2-bare。每个 rep 内顺序执行 latency、throughput、mixed。 |
-| [workloads](workloads/) | latency 为 nginx + wrk2，throughput 为编译，mixed 为 sysbench + Redis。指标须以实际 runner 为准。 |
-| [summarize.py](summarize.py) | 环境指纹、结果合并与统计汇总。 |
-| [plots](plots/) | 从汇总结果生成图表。 |
-| [运行说明](README-运行说明.md) | 保留旧操作说明，引用前需对照当前代码和团队协议。 |
+| `--profile l1/l2-bare/l2-vm` | 环境标签；旧值 `l3` 归一为 `l2-bare` 并告警，旧值 `l2` 拒绝（退出码 2）；real 模式下校验与本机形态一致 |
+| `--baseline a/b/c` | A=原生 EEVDF；B=固定 scx_rusty；C=openEuler 6.6 原生 EEVDF |
+| `--adaptive` | 检查 policy_service socket 并聚合已存在的 `run-rep-*` 摘要；不会自行启动 Agent |
+| `--reps N` | 每个 workload 的重复轮数；正式矩阵为 5 |
+| `--mode skeleton/real` | skeleton 生成占位数据；real 才执行负载 |
+| `--cpuset LIST` | 现场确认的绑核集合；正式测试必须显式传入 |
+| `--duration SEC` / `--warmup SEC` | 连续型负载每 rep 默认 10 s 预热、60 s 测量；throughput 仅首 rep 做预热构建，按批次完成计时，不使用 --duration |
 
-当前 --adaptive 路径检查策略服务 socket、寻找外部决策日志并校验，不能据此声称脚本已经负责每轮 Agent 的完整启停。固定 Rusty 的自动启停、基线状态检查和逐 workload、逐 rep 的 Agent 生命周期仍需与维护方核对。参数标签不能代替内核与实际策略读回。
+脚本不会自动启动 nginx、Redis 或 Agent，必须按执行手册预先准备。基线 B 的固定 scheduler 由 harness 自动启动并只停止自己持有的 PID（需要 `SCX_BIN_DIR` 或 PATH 中的策略二进制与加载权限）；不接管外部 scheduler，不使用 `pkill`。
 
-本分支 [docs/methodology.md](../docs/methodology.md) 仍是旧版，与 main v0.5 存在环境及协议差异。正式脚本与方法学应在确认维护分工后统一，本次仅更新说明。
+## 4. 结果目录（三目录布局）
 
-## 数据口径与当前限制
+~~~text
+results/<YYYYMMDD-HHMMSS>-<profile>-<workload>-<policy-or-adaptive>/
+├── env-fingerprint.json
+├── parts/rep-<N>.json
+├── raw/rep-<N>.json
+├── summary.json
+└── run-rep-<N>/             仅 adaptive：{decisions.jsonl, agent-summary.json}
+~~~
 
-- **HTTP**：V6 为 2500 rps、8 线程、64 连接，10 秒预热后测量 60 秒。三轮延迟直方图均比总请求少 25,088 条，校准口径查清前不引用尾延迟结论。本分支旧 timeout_rate 按非 2xx 比例计算，不能当作 socket 超时率；拟议 error_rate 和 socket_timeout_count 尚需代码与协议同步。
-- **编译**：主指标是 clean 后构建完成时间，按自然结束，不补睡到 60 秒。全机 CPU 利用率不能替代分配核心利用率。V6 编译使用 16 个任务，分类为 latency 与当前全机分母及排队规则一致。
-- **Redis 混合**：报告 GET 吞吐与 P50，并单列 SET。Redis 按请求数自然结束，V6 并发区间约 18–24 秒；全机上下文切换覆盖约 60 秒，不能当作并发段开销。sysbench 单独预热，Redis 没有单独预热。
-- **自适应**：V6 使用规则路由，学习、资源控制与性能回归验证关闭。HTTP、Redis 计时阶段为 idle 并用 Simple，编译为 latency 并用 Rusty。服务内部未记录的短暂异常退出仍无法排除。
-- **可比性**：本次每格一次且顺序固定，无统计收益结论。固定 Rusty 与自适应 Redis GET 吞吐单次观测分别比默认低约 20.2% 和 21.3%，需要诊断后再作归因。
+- 一次 `run_all.sh` 产出三个目录（latency / throughput / mixed 各一个）。
+- `env-fingerprint.json`：内核、发行版、CPU 拓扑、BTF、sched_ext、governor、turbo、scx 版本、profile、baseline、cpuset、build_tree 等。
+- `parts/rep-<N>.json`：该轮该 workload 的原始结果；`raw/rep-<N>.json`：merge 后结果。
+- `summary.json`：测量状态、预期/实际轮数、各指标 median / IQR、`metric_labels`、固定变量状态和自适应摘要字段。
+- 图表由 `plots/make_plots.py` 生成，不默认落在结果目录。
+- 当前 runner 不生成 `summary.csv`。
 
-windows.csv 的 whole 字段标识完整计时消费窗口，util_pct 为全机百分比，ace_slice_us 来自父组。actions.csv 的 ms 为服务报告耗时。tools.csv 的大整数时间戳建议按文本导入，避免电子表格精度损失。seconds 的窗口在 Redis 行为并发交集，ctx_switch_count 仍覆盖约 60 秒。
+## 5. 数据真实性与验收
 
-## 下一阶段协作与采集条件
+1. `mode=skeleton` 全部 `measured=false`，仅验证流程，不得进入报告。
+2. `mode=real` 依赖缺失或负载失败时应非零退出，不得手工补值。
+3. 正式五轮须核对 `reps_found == reps_expected == 5`，且结果目录包含 fingerprint、raw、summary。
+4. 同时核对 `status=measured`、`measured=true`、`fixed_vars.applied`，并复核 kernel、distro、cpuset、governor、turbo。
+5. 自适应的 switch_count、degradation_rate、degraded、failed 只从 `agent-summary.json` 读取；缺失时为 null，不得推算。
+6. `run_all.sh --adaptive` 只检查 `/run/ace/policy.sock` 并聚合已有 `run-rep-<N>/agent-summary.json`；它不启动 Agent，也不代跑自适应端到端。端到端时序与轮次由 Issue #20 跟进，Issue #20 关闭前不得按已验收处理。
+7. 可入报告的自适应轮次须满足 `degraded=false`、`failed=0`、`validate decisions` 退出码为 0；rollbacks 大于 0 时需说明；提前停止（`windows < requested`）的轮次不得与完整轮次合并统计。
+8. 所有项目记录 PASS / FAIL / BLOCKED、命令、关键输出和日志路径。未执行项写 BLOCKED。
+9. `run_all.sh` real 模式：`--baseline a` 要求 `/sys/kernel/sched_ext/state=disabled` 且无 owner，否则退出 3；`--baseline b` 由 harness 启动 `--policy` 并记录 PID，核对 `state=enabled` 与 `root/ops` 目标策略，结束时只停止自己的 PID；任一状态不符即退出 3，不接管、不 `pkill` 外部 scheduler。
 
-| 负责人或协作方 | 待确认内容 |
+## 6. 三基线与角色
+
+- **A**：L2-bare openEuler 24.03-SP3 + 6.12.119，sched_ext 不加载，原生 EEVDF。
+- **B**：同一台 L2-bare 数据机固定 scx_rusty，全程不切换。
+- **C**：L2-stock openEuler 24.03-SP3 原生 6.6 EEVDF，仅作兼容性对照，不进入主性能结论。
+- **Adaptive**：L2-bare 上 Agent + policy_service 自适应切换，单独保留 Agent 摘要和 decisions 日志。
+
+角色边界按 Issue #12：C 负责 L2-bare 主数据、L2-vm 预演、采集与报告；A 负责 scx、A3 observer、D7 和内核问题；B 负责 L1、Agent 契约/单测、validate/replay 与证据审计。
+
+## 7. Agent 摘要与数据质量
+
+Agent 运行摘要采用 `docs/interface.md` schema 0.2。汇总时保留 `data_quality.verdict`、
+`data_quality.reasons` 与 `data_quality.reportable`；旧 schema 0.1 或缺少
+`data_quality` 的摘要不得当作完整样本。`summarize.py` 兼容每轮 `run-rep-<N>/agent-summary.json`
+与旧布局（结果目录根部、`run-01/`）；每个 workload 独立启停 Agent 的生命周期接线
+由 Issue #20 跟进，完成前不得声称 harness 已实现该能力。
+
+本次上传的 V6 资料位于 [docs/experiments/v6](../docs/experiments/v6/)，包含用户确认的 Word 报告与六张 CSV。它们是单次联调数据，正式性能矩阵尚未签结。旧基线 A 的本地数据需核对版本、环境与口径后再决定复用。
+
+
+## 8. V6 实机成果与下一步
+
+[裸机联调结果与分析 Word 报告](../docs/experiments/v6/裸机联调结果（报告&分析）.docx)
+
+| 数据表 | 用途 |
 | --- | --- |
-| A | 工件、watchdog、cpu.weight 与旧 skeleton 警告；实际 CPU 拓扑及落核；主动停止与意外退出的可追溯证据；必要时承接 6.6 冒烟。 |
-| B | 分类目标、利用率分母、策略映射及数据契约；正式 harness 维护方案和每轮 Agent 生命周期；无 Agent 基线的验收记录方式。具体脚本维护分工待团队确认。 |
-| C | 已有基线 A 复用核对；HTTP 样本口径；Redis 时段；正式矩阵、轮换顺序、原始证据与复算。 |
-| 共同决定 | 服务端实际绑核，irqbalance、tuned、THP 的目标状态和恢复；是否补固定 Simple 的 Redis 诊断；冻结正式版本和授权范围。 |
+| [rounds.csv](../docs/experiments/v6/data/rounds.csv) | 14 轮业务及诊断指标 |
+| [comparison.csv](../docs/experiments/v6/data/comparison.csv) | 九轮业务相对默认模式的变化 |
+| [agent.csv](../docs/experiments/v6/data/agent.csv) | 分类及数据质量统计 |
+| [actions.csv](../docs/experiments/v6/data/actions.csv) | 14 次策略请求 |
+| [windows.csv](../docs/experiments/v6/data/windows.csv) | 301 个实际消费窗口 |
+| [tools.csv](../docs/experiments/v6/data/tools.csv) | 工具命令、起止时间、退出码 |
 
-数据机 CPU 集合按实测拓扑确定，不照抄其他机器。记录 governor、turbo、温度、降频、内存和 swap，保证对比条件一致。每次执行记录原 shell 退出码、恢复文件和人工关键读回，恢复或导出不明时停止追加并留存现场。
+每格 n=1，不能作正式性能结论。Redis 单次 GET 吞吐在固定 Rusty、自适应下分别比默认低约 20.2%、21.3%；自适应实际用 Simple。HTTP 直方图每轮少于总请求 25,088 条，核清校准口径前不引用尾延迟。
 
-正式结果保留逐轮环境指纹、原始工具输出、失败原因、摘要以及适用的决策日志和 Agent 摘要。基线没有 Agent 时按团队确认的等价记录方式留档。占位 skeleton 不进入报告；单轮联调不替代重复测量。
-
-文档、图表、演示视频与 PPT 使用同一证据口径，明确实机动作、联调观测和正式结论的边界。原始日志、机器信息、镜像及离线依赖不默认纳入仓库，另行归档和按需提供。
+下一步先确认正式 harness 分工和 Agent 生命周期、服务端实际绑核、系统干扰项处理与恢复，再决定 Redis 专项诊断和正式采集。原现场 shell 退出码及独立人工末读未拍到，已有程序恢复读回；两种证据不可互换。Q3b 隐藏退出限制仍适用，新的服务事件功能需另验实际证据，不回填旧测试结论。
