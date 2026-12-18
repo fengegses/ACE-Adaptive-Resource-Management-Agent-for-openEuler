@@ -1,0 +1,15 @@
+﻿step,ts,target,cls,reason,ms,noop
+loop,1797572070590,scx_simple,idle,util=0.01 nr_running=1.3 runq_p99_us=1000,101,False
+loop,1797572073592,scx_rusty,latency,util=0.50 nr_running=17.9 runq_p99_us=13998,470,False
+diag-t16-0-15,1797572094199,scx_simple,idle,util=0.01 nr_running=1.3 runq_p99_us=82,101,False
+diag-t16-0-15,1797572100226,scx_rusty,latency,util=0.50 nr_running=17.2 runq_p99_us=14753,478,False
+diag-t32-0-31,1797572122925,scx_simple,idle,util=0.01 nr_running=1.2 runq_p99_us=88,101,False
+diag-t32-0-31,1797572129945,scx_rusty,throughput,util=1.00 nr_running=33.1 runq_p99_us=20991,487,False
+diag-t16-0-31,1797572151570,scx_simple,idle,util=0.01 nr_running=1.3 runq_p99_us=996,101,False
+diag-t16-0-31,1797572157573,scx_rusty,latency,util=0.50 nr_running=17.0 runq_p99_us=12005,365,False
+diag-t32-0-15,1797572180004,scx_simple,idle,util=0.01 nr_running=1.3 runq_p99_us=89,101,False
+diag-t32-0-15,1797572186017,scx_rusty,latency,util=0.50 nr_running=33.3 runq_p99_us=19734,484,False
+pilot-http-adaptive,1797572365942,scx_simple,idle,util=0.01 nr_running=1.6 runq_p99_us=123,101,False
+pilot-compile-adaptive,1797572497485,scx_simple,idle,util=0.01 nr_running=1.2 runq_p99_us=100,101,False
+pilot-compile-adaptive,1797572503489,scx_rusty,latency,util=0.50 nr_running=17.7 runq_p99_us=15978,522,False
+pilot-redis-adaptive,1797572681214,scx_simple,idle,util=0.01 nr_running=1.3 runq_p99_us=1993,101,False

@@ -1,0 +1,36 @@
+﻿step,pid,argv,start_ns,end_ns,rc
+loop,2114,taskset -c 0-15 make clean,440015394143,440021885876,0
+loop,2116,taskset -c 0-15 make -j16,440023518131,449127585273,0
+loop,3942,taskset -c 0-15 make clean,449127821081,449142857287,0
+loop,3944,taskset -c 0-15 make -j16,449144111975,458190368801,0
+diag-t16-0-15,5775,sysbench cpu --threads=16 --time=20 run,466903482025,486911249391,0
+diag-t32-0-31,5849,sysbench cpu --threads=32 --time=20 run,495653810821,515664325999,0
+diag-t16-0-31,5939,sysbench cpu --threads=16 --time=20 run,524270502488,544277322553,0
+diag-t32-0-15,6013,sysbench cpu --threads=32 --time=20 run,552735773713,572743884749,0
+pilot-http-default,6097,taskset -c 0-15 wrk2 -t 8 -c 64 -R 2500 -d 10s --latency http://127.0.0.1:37081/,581492733534,591509095045,0
+pilot-http-default,6106,taskset -c 0-15 wrk2 -t 8 -c 64 -R 2500 -d 60s --latency http://127.0.0.1:37081/,591509130534,651515247430,0
+pilot-http-scx_rusty,6148,taskset -c 0-15 wrk2 -t 8 -c 64 -R 2500 -d 10s --latency http://127.0.0.1:55449/,660671167144,670676710017,0
+pilot-http-scx_rusty,6157,taskset -c 0-15 wrk2 -t 8 -c 64 -R 2500 -d 60s --latency http://127.0.0.1:55449/,670676750691,730683692668,0
+pilot-http-adaptive,6187,taskset -c 0-15 wrk2 -t 8 -c 64 -R 2500 -d 10s --latency http://127.0.0.1:57213/,738750121345,748755890509,0
+pilot-http-adaptive,6206,taskset -c 0-15 wrk2 -t 8 -c 64 -R 2500 -d 60s --latency http://127.0.0.1:57213/,748755936485,808763815290,0
+pilot-compile-default,6287,taskset -c 0-15 make clean,816941573846,816960758889,0
+pilot-compile-default,6289,taskset -c 0-15 make -j16,816962367095,825981148761,0
+pilot-compile-default,8090,taskset -c 0-15 make clean,825981364932,825996624157,0
+pilot-compile-default,8092,taskset -c 0-15 make -j16,825997856248,835033640334,0
+pilot-compile-scx_rusty,9923,taskset -c 0-15 make clean,844158416720,844175599650,0
+pilot-compile-scx_rusty,9925,taskset -c 0-15 make -j16,844177184750,853224702096,0
+pilot-compile-scx_rusty,11726,taskset -c 0-15 make clean,853224928697,853239939310,0
+pilot-compile-scx_rusty,11728,taskset -c 0-15 make -j16,853241175568,862287644913,0
+pilot-compile-adaptive,13548,taskset -c 0-15 make clean,870202428653,870217615533,0
+pilot-compile-adaptive,13550,taskset -c 0-15 make -j16,870219568410,879276930879,0
+pilot-compile-adaptive,15377,taskset -c 0-15 make clean,879277162221,879292517926,0
+pilot-compile-adaptive,15379,taskset -c 0-15 make -j16,879293757437,888353814558,0
+pilot-redis-default,17207,taskset -c 0-15 sysbench cpu --time=10 run,896820890929,906828474639,0
+pilot-redis-default,17211,"taskset -c 0-15 redis-benchmark -h 127.0.0.1 -p 53523 -n 1000000 -c 50 -t set,get -q",906829892221,924957095440,0
+pilot-redis-default,17209,taskset -c 0-15 sysbench cpu --time=60 run,906828676032,966836426332,0
+pilot-redis-scx_rusty,17252,taskset -c 0-15 sysbench cpu --time=10 run,976119734942,986127325179,0
+pilot-redis-scx_rusty,17256,"taskset -c 0-15 redis-benchmark -h 127.0.0.1 -p 57167 -n 1000000 -c 50 -t set,get -q",986128440452,1009046466717,0
+pilot-redis-scx_rusty,17254,taskset -c 0-15 sysbench cpu --time=60 run,986127495031,1046134205690,0
+pilot-redis-adaptive,17282,taskset -c 0-15 sysbench cpu --time=10 run,1054044820068,1064052108752,0
+pilot-redis-adaptive,17296,"taskset -c 0-15 redis-benchmark -h 127.0.0.1 -p 48159 -n 1000000 -c 50 -t set,get -q",1064053288217,1088408213640,0
+pilot-redis-adaptive,17294,taskset -c 0-15 sysbench cpu --time=60 run,1064052310656,1124058763588,0
