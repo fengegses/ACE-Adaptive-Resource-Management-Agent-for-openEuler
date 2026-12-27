@@ -44,7 +44,7 @@ bash docker/check-l1.sh
 
 [1 项目目标与贡献](#goals)　·　[2 内核事件与负载特征](#arch)　·　[3 决策路径](#decision)　·　[4 策略切换与恢复](#switch)
 [5 正式性能实验](#results)　·　[6 Redis 故障复盘](#failure)　·　[7 裸机验收与时间片扫描](#more)
-[8 快速运行与复现](#run)　·　[9 团队分工与技术来源](#team)
+[8 快速运行与复现](#run)　·　[9 团队分工与技术来源](#team) 　·　[10 AI工具使用说明](docs/AI工具使用说明.md)
 
 <a id="goals"></a>
 
