@@ -1,27 +1,20 @@
-# 评测线执行说明（L2-bare 数据机）
+# 裸机评测执行手册
 
-本文档用于在 L2-bare 数据机（openEuler 24.03-LTS-SP3 + 内核 6.12.119）上采集评测数据，
-按团队仓 `docs/methodology.md` 为主数据唯一来源。按顺序执行即可，每步都有验证方法。
-遇到报错先查 §10 报错对照表。
-本文只引用 methodology 的章节号、不写版本号：团队每次升版都会重排章节，而本地副本的
-版本号无法实时核实，写死版本号会随团队升版变成错误陈述。
+**适用版本**　`66f7ac7`（2026-12-26）。评测方法见 [methodology v0.5](../docs/methodology.md)，联调契约见 [interface v0.8](../docs/interface.md)。
 
-`--profile` 取值与 methodology 的层级名同名：`l2-bare`（L2-bare 裸机数据机，本文档默认）、
-`l2-vm`（L2-vm OVA 虚机）、`l1`（L1 Docker）。结果目录里的 `l2-bare` 段即该参数名，
-不是旧版 L3 Ubuntu 附录环境。
-旧值 `l3` 过渡期按 `l2-bare` 处理并告警；`l2` 不再接受（历史上同时指向虚机与裸机，
-已于 2026-12-14 更名，见 §12）。
+本手册适用于 openEuler 24.03 LTS SP3 裸机。第 1–6 节说明依赖、负载和环境控制，第 7 节按内核列出采集命令，第 8–11 节说明结果验收与排错。仅复核已归档结果时，请直接使用[正式矩阵复算步骤](README.md#9-正式矩阵跨基线对比汇总)。
 
-**数据去向**：采到的 `results/` 目录打包回传，用于报告中的性能对比章节。
-**验收门槛**：见 §9，不满足门槛的数据需重跑。
+`--profile` 用于选择环境标签。裸机使用 `l2-bare`，虚机使用 `l2-vm`，容器使用 `l1`。旧参数 `l3` 会被转换为 `l2-bare` 并产生告警，不能用于标记跨发行版附录。`l2` 因无法区分裸机与虚机而被拒绝。
+
+采集结果写入 `results/`，归档见[实验导航](../docs/experiments/README.md)。验收要求见第 9 节。
 
 ---
 
 ## 环境适用性（数据层级说明）
 
-本手册面向 **L2-bare 数据机**（openEuler 24.03-SP3 + 6.12.119 裸机）。若在没有 cpufreq 的虚机（如 VirtualBox）上跑，须在结果目录标注以下限制，此类数据**只作趋势对照，不进 L2-bare 主数据**：
+本手册面向 **L2-bare 数据机**（openEuler 24.03-SP3 + 6.12.119 裸机）。若在不支持 cpufreq 的虚机上执行，须在结果目录标注以下限制，此类数据**仅作趋势对照，不纳入 L2-bare 主数据**：
 
-| 项 | L2-bare 数据机要求 | 虚机实测（2026-12-10） |
+| 项目 | 原正式评测机 | 虚机实测（2026-12-10） |
 |---|---|---|
 | 逻辑核 | 32（P 核 0–15） | 8，只能绑 0–7 |
 | 超线程 | 2 线程/核 | 1 线程/核 |
@@ -29,7 +22,7 @@
 | no_turbo | 1 | 接口不存在 |
 | 内核 | 6.12.119 | 6.12.119（满足） |
 
-虚机上 `fixed_vars.applied` 恒为 `partial`，是环境限制（VirtualBox 不透传 cpufreq），不是设置失败。实测原始输出见 `docs/环境实测-虚机指纹.md`。
+该虚机未暴露调频接口，`fixed_vars.applied` 为 `partial`。相关结果仅供功能验证，见[虚机环境指纹](../docs/环境实测-虚机指纹.md)。
 
 ---
 
@@ -42,73 +35,59 @@ lscpu | grep -E "Model name|^CPU\(s\)"   # 记录 CPU 型号
 python3 eval/summarize.py cpuset         # 本机 P 核全集，绑核用的就是它
 ```
 
-四项都记下来，回传时写进回执（§9）。内核不是 6.12.119 时先切内核，不要在别的内核上跑。
+记录内核、CPU 型号、逻辑 CPU 数量及 P 核集合。主实验使用 6.12.119，兼容性对照单独使用原生 6.6。
 
 ---
 
 ## 1. 依赖清单
 
-| 依赖 | 用途 | 提供方式 |
-|---|---|---|
-| nginx | latency 负载的服务端 | apt |
-| wrk2 | latency 负载的压测端（定速） | **源码编译**（apt 无此包） |
-| sysbench | mixed 负载的 CPU 压力源 | apt |
-| redis-server / redis-benchmark | mixed 负载的 I/O 压力源 | apt |
-| build-essential / make / gcc | throughput 负载（编译任务） | apt |
-| python3 | 采集与汇总脚本 | 系统自带 |
-| matplotlib | 出图 | apt |
-| sysstat（mpstat / iostat） | CPU 与 I/O 采样 | apt |
-| cpupower | 设置 performance governor | apt（linux-tools-common） |
-| 中文字体 | 图表标题中文显示 | apt（fonts-wqy-zenhei） |
+| 环节 | 依赖或条件 |
+|---|---|
+| 评测与统计 | Bash、Python 3、taskset、可写结果目录 |
+| Agent 联调 | 按 pyproject.toml 使用 Python ≥ 3.11 和 PyYAML ≥ 6.0，真实策略服务与 Observer |
+| HTTP | nginx、支持定速请求的 wrk2 |
+| 编译 | make、gcc、600 文件编译树 |
+| 混合负载 | Redis 服务、redis-benchmark、sysbench |
+| 环境控制 | cpupower 或平台对应的调频接口、读取和设置固定变量的权限 |
+| 可选工具 | Matplotlib 和中文字体用于绘图，sysstat 用于辅助采样 |
 
----
+## 2. 依赖准备
 
-## 2. 安装命令
-
-```bash
-sudo apt update
-
-sudo apt install -y build-essential make gcc git jq bc \
-                    nginx sysbench redis-server redis-tools \
-                    sysstat linux-tools-common linux-tools-generic \
-                    python3-matplotlib fonts-wqy-zenhei
-```
-
-`python3-matplotlib` 用 apt 版即可，不要用 pip 装（Ubuntu 26.04 的 pip 受 PEP 668 限制会报错）。
+openEuler 使用已配置的 DNF 软件源或与系统版本匹配的离线包。软件包名与可执行文件名可能不同，安装后按第 3 节检查。Ubuntu 附录环境的安装示例见[运行说明](README-运行说明.md)第 3 节。记录实际使用的工具版本和二进制摘要。
 
 ### 2.1 wrk2 源码编译
 
-apt 源里只有 `wrk`，没有 `wrk2`。wrk2 是 wrk 的定速（`--rate`）分支，latency 负载必须用它。
+HTTP 测试需要支持 `-R` 和 `--latency` 的 wrk2。以下示例在独立目录中编译。为保持组间一致，请使用相同源码提交并保留编译记录。
 
 ```bash
-cd /tmp
-git clone https://github.com/giltene/wrk2.git
-cd wrk2
-make -j"$(nproc)"
-sudo cp wrk /usr/local/bin/wrk2
-wrk2 --help 2>&1 | head -n 3   # 显示 usage 即成功（该分支不支持 --version）
+(
+  set -eu
+  build_dir=$(mktemp -d)
+  git clone https://github.com/giltene/wrk2.git "$build_dir/wrk2"
+  cd "$build_dir/wrk2"
+  git rev-parse HEAD
+  make -j"$(nproc)"
+  sudo cp wrk /usr/local/bin/wrk2
+)
+wrk2 --help 2>&1 | head -n 3
 ```
 
-编译报 `openssl/ssl.h: No such file` 时先补依赖再重编：
-
-```bash
-sudo apt install -y libssl-dev zlib1g-dev
-cd /tmp/wrk2 && make clean && make -j"$(nproc)"
-```
+若缺少 OpenSSL 或 zlib 头文件，先在 openEuler 环境中补齐对应开发包，再重新编译。
 
 ---
 
-## 3. 确认全部到位
+## 3. 采集前检查
 
 ```bash
-for c in nginx wrk2 sysbench redis-server redis-benchmark mpstat iostat python3 cpupower jq bc; do
+for c in nginx wrk2 sysbench redis-server redis-benchmark python3 taskset gcc make; do
   printf '%-18s' "$c"
   command -v "$c" >/dev/null 2>&1 && echo OK || echo MISSING
 done
-python3 -c 'import matplotlib; print("matplotlib         OK", matplotlib.__version__)'
+# 仅在运行 Agent 时核对
+python3 -c 'import sys, yaml; print(sys.version, yaml.__version__)'
 ```
 
-**必须全部 `OK` 才开始跑数据。** 出现 `MISSING` 回到 §2 补装，不要跳过。
+缺少本轮所需依赖时暂停采集，补齐后再复核。未安装 Matplotlib 时可通过 JSON 和 CSV 查看结果。
 
 ---
 
@@ -121,28 +100,20 @@ python3 -c 'import matplotlib; print("matplotlib         OK", matplotlib.__versi
 
 生成标准编译树（**600 个 C 文件，16 核 `-j16` 约 10 秒编译耗时**）：
 
-**一条命令（幂等：已是 600 就 SKIP 退出，不重写文件）**：
+**原数据机外置脚本（仓库用户参照下方等价逻辑）**：
 
 ```bash
 sudo bash /mnt/d/ace-make-tree.sh
 ```
+对照组必须使用相同的源文件与 Makefile。历史正式实验使用 600 个 C 文件。调整规模会改变编译耗时及 `build_tree.source_sha256`，不同规模的结果应分组报告。
 
-脚本依次做：只删旧的 `unit_*.c` / `unit_*.o` / `Makefile`（不 `rm -rf` 整个目录，怕误删）→
-重新生成 → `make -j$(nproc)` 编译验证 → `make clean` → 核对文件数。任一步失败即退出 2，
-不会留下“看起来建好了”的半成品。目标数用 `ACE_TREE_UNITS` 覆盖，路径用 `ACE_BUILD_TREE`。
-
-> 为什么是 600 而不是更少：2026-12-14 实测 200 个文件的树整轮编译只有 **3.03 秒**
-> （见 `results/20261214-l3-ba-*/summary.json` 的 `throughput.duration_s`）。3 秒的
-> 测量里 make 启动等固定开销约占 2%，5 次重复取 IQR 时噪声占比偏高。扩到 600 个
-> 文件把单轮拉到约 10 秒，固定开销降到 1% 以下，中位数更稳。
->
-> **N 一旦改动，`env-fingerprint.json` 的 `build_tree.source_sha256` 与 `files` 都会变**，
-> 新旧数据不可混在一张表里比较。要改就在正式采集前一次改定。
-
-下面是等价逻辑，离线环境或想逐行核对生成内容时用：
+以下示例从仓库根目录执行。使用新的空目录，以免混入旧源文件或覆盖既有工程。
 
 ```bash
-sudo mkdir -p /usr/src/ace-build-tree && cd /usr/src/ace-build-tree
+(
+set -eu
+sudo mkdir /usr/src/ace-build-tree
+cd /usr/src/ace-build-tree
 sudo python3 - <<'EOF'
 N = 600
 for idx in range(N):
@@ -169,28 +140,22 @@ makefile = (
 )
 open('Makefile', 'w').write(makefile)
 EOF
-sudo make -j"$(nproc)" && sudo make clean
+sudo make -j"$(nproc)"
+sudo make clean
+)
 ```
 
-两个参数不能改：
+保留样例的 `-O0` 编译选项和 `volatile` 声明，以维持一致的编译工作量。
+该 Makefile 只编译对象文件，每个源文件有独立的 main 函数。
 
-- `CFLAGS ?= -O0` 与函数体里的 `volatile`：去掉任何一个，编译器会把循环常量折叠，
-  编译耗时掉到 1 秒以内，测量失去区分度。
-- `Makefile` 只编译不链接：600 个文件各有 `main`，链接会报 `multiple definition`。
-
-生成完确认一眼（两个都应输出 `600`）：
+检查源文件和目标文件列表，预期数量均为 600。
 
 ```bash
 ls /usr/src/ace-build-tree/*.c | wc -l                              # 600
 grep -o 'unit_[0-9]*\.o' /usr/src/ace-build-tree/Makefile | wc -l   # 600（OBJS 列表长度）
 ```
 
-`ace-formal.sh` 的前置检查会核对 C 文件数是否为 600。不符时**默认 HOLD**（不跑测试），
-并打印重建命令；加 `--rebuild-tree` 则自动调 `ace-make-tree.sh` 重建后再判断。
-
-之所以不默认自动重建：树规模一变 `build_tree.source_sha256` 就变，重建等于**改变测量对象**，
-需要人明确同意，不能让脚本顺手做掉。HOLD 只需 10 秒，代价远低于拿旧树跑出偏短的 `duration_s`。
-
+若目录已存在，请先核对文件数量和内容摘要。目录内容变化后，应重新确定比较基准。
 ---
 
 ## 5. 三段负载与产出指标
@@ -201,68 +166,51 @@ grep -o 'unit_[0-9]*\.o' /usr/src/ace-build-tree/Makefile | wc -l   # 600（OBJS
 | throughput | `make -jN` 并行编译 | 编译总耗时、CPU 利用率（全机口径）、实际占用核数、jobs | 调度器对 CPU 吞吐的影响 |
 | mixed | sysbench CPU + redis-benchmark 并发 | redis **GET** 的 p50、GET 每秒请求数、上下文切换数（覆盖全窗口） | 混合负载下的干扰与切换代价（窗口口径见下） |
 
-三个 workload **各自独立成目录、各自跑 N 轮**（不是"每轮跑完整三段"），跨轮取中位数与 IQR。
+三类业务分别重复 N 次，独立保存结果，跨轮统计中位数与四分位距（IQR）。
 
-两个字段的口径必须写清，否则会被读错：
+**编译指标**
 
-- `throughput.cpu_util` 是 **system-wide** 口径（分母是 `/proc/stat` 全系统 jiffies）。绑 16 核跑
-  32 逻辑 CPU 的机器，理论上限约 50%，**不是"只用了半个 CPU"**。真正的进程树并行度看
-  `cpu_busy_cores`（子进程 CPU 秒 ÷ 墙钟秒），该值接近绑核数才说明压满了。
-  口径标记存放在 `summary.json` 的 `metric_labels` 里（`throughput.cpu_util_scope = "system-wide"`）。
-- `throughput.jobs` 取 **cpuset 的核数**（绑 16 核即 `-j16`），不取全机核数。绑 16 核却 `-j32`
-  是 2 倍超订，编译时长会混入调度争抢开销，而这份开销本身随调度器变化，等于把被测对象
-  混进了负载定义。
+- `throughput.cpu_util` 按全机 `/proc/stat` 计算。在 32 个逻辑 CPU 上绑定 16 个时，编译任务本身最多约占全机容量的 50%。其他进程也会影响全机利用率。`cpu_busy_cores` 用子进程 CPU 时间除以实际耗时，反映平均并行度。
+- `throughput.jobs` 按绑核集合大小设置。例如绑定 16 个逻辑 CPU 时使用 `-j16`，避免额外并发改变对照条件。
+
+**HTTP 指标**
+
 - `latency.error_rate` = **HTTP 非 2xx 响应占比**（`non2xx / requests`）；wrk2 的 `requests`
   已包含非 2xx，不得把 `non2xx` 再加进分母。旧字段 `timeout_rate` 已移除。
 - `latency.socket_timeout_count` 解析自 wrk2 的 `Socket errors: connect N, read N, write N, timeout N` 行，
   只取 `timeout` 数；没有该行时为 0。正式验收要求为 0，非 0 该轮作废并排查。
 - `latency.p50_us` / `p99_us` / `p999_us` 是**按 `TotalCount` 在相邻采样点间线性插值**得到的
-  点估计。原因：wrk2 的 `Detailed Percentile spectrum` 分位点不等距（步长逐段减半），
-  0.99 / 0.999 通常不落在输出点上，相邻两点是谁取决于 wrk2 版本与 `ticksPerHalfDistance`。
-  若直接取"第一个 ≥ 目标分位的那一行"，得到的是**上界估计**，偏高幅度取决于尾部斜率——
-  而基线 A 与各策略的尾部斜率不同，这个偏差事后拆不出来，只能污染 A/B 差值。
-  改动只在"未命中采样点"时生效：目标恰好等于某个分位时结果与旧实现完全一致。
-  **该值不是"该分位以下的最大延迟"**，报告里不要那样描述。
+  点估计。目标分位恰好命中采样点时直接取值。分位点间距不等，直接使用上一个更高分位的值会高估延迟，影响不同策略间的比较。
+
 - **wrk2 校准窗口**：wrk2 在前约 10.04 s（`CALIBRATE_DELAY_MS=10000` + 每线程连接错峰
   5 ms）触发 `calibrate()` 并清空延迟直方图；`-d 60` 的 `p50/p99/p999` 来自校准后约 50 s
   的 `Recorded Latency` 样本，`requests` / `error_rate` / `socket_timeout_count` 覆盖约
   60 s 请求。`Total count` 小于 `requests` 是校准清零，不是丢样本；详见 methodology §4.6。
 
-**`mixed` 有三个不等长的窗口，报告里必须分开写**（此前文档写成"mixed 也是预热 10 s + 稳态
+混合负载包含三个不同的时间窗口。
 60 s"，这句不成立，已按实现更正）：
 
 | 符号 | 取值 | 由谁决定 |
 |---|---|---|
 | `T_sb` | `--duration`（默认 60 s） | `sysbench cpu --time` |
-| `T_r` | `2e6 / redis_rps` | `redis-benchmark -n 1000000 -t set,get`：`-n` 是**每个测试项**各 1M 次，两项合计 2M |
-| 重叠段 | `min(T_sb, T_r)` | 只有这一段两个负载同时在跑 |
+| `T_r` | 以 `redis_elapsed_s` 为准 | SET 和 GET 各执行 100 万次，实际耗时随请求速率变化 |
+| 重叠段 | `min(T_sb, T_r)` | 两种负载同时运行的时段 |
 
-- `redis_p50_us` / `throughput_eps` 只覆盖 redis 那一段（`T_r`）。redis **没有预热**——预热
-  只跑 sysbench 单负载，所以这两个值取自"并发刚开始、redis 还冷"的前几秒到几十秒。
-- `ctx_switch_count` 覆盖整个 `T_sb`，其中 `T_sb - T_r` 段是 sysbench 单负载。redis 退出
-  那一刻**没有 ctxt 采样点**（只有 start 与 sysbench 结束两处），所以重叠段的 ctxt 增量
-  拿不到，事后也无法从总数里拆出来。
-- `T_r` 是 redis 吞吐的函数，也就是被测调度器的函数：调度器更差 → rps 更低 → `T_r` 更长
-  → ctx 里双负载段占比变大。**因此 `ctx_switch_count` 只能作趋势参考，不能当"混合负载干扰
-  代价"的精确度量。** 改成固定窗口（redis 循环跑满 `duration`）属口径变更，待团队确认，
-  本轮未改。
-- `redis_p50_us` / `throughput_eps` 记录的是 **GET**：`-t set,get` 里 SET 的 1M 次不进入指标。
-  `redis-benchmark -q` 只输出 p50，拿不到 p99，字段名如实标注。SET 的数值会打到 stderr
-  供交叉核对——若 SET 明显慢于 GET，说明写入路径才是瓶颈，报告不能只写 GET。
-- 解析按 `SET:` / `GET:` 前缀分别取值，**不再按行序取最后一行**。缺 GET 行即 `E_PARSE`
-  退出，不会静默把 SET 的数值记成 GET。
+- Redis 不单独预热。预热阶段仅运行 sysbench。正式统计的 `throughput_eps` 与 `redis_p50_us` 取自 GET，SET 结果可用于交叉检查。
+- `ctx_switch_count` 统计整个测量窗口的上下文切换。Redis 与 sysbench 并发的时间随请求速率变化，因此该计数仅作趋势参考。
+- 解析器按 SET 和 GET 前缀识别结果。缺少 GET 输出时返回 `E_PARSE`。
 
 ---
 
-## 6. 固定变量（每次跑测前必须）
+## 6. 固定变量（每次采集前核对）
 
 methodology 要求：performance governor、关 turbo、绑 P 核。时长按负载类型区分（§5 于 2026-12-14 修订）：
 
 | 负载 | 时长口径 |
 |---|---|
-| latency | 每轮预热 10 s + 稳态 60 s（wrk2 定速，跑满 60 s 请求；延迟直方图校准后约 50 s，见 methodology §4.6） |
+| latency | 每轮预热 10 s + 稳态 60 s（wrk2 定速，请求持续 60 s；延迟直方图校准后约 50 s，见 methodology §4.6） |
 | mixed | sysbench 预热 10 s（单负载）+ 稳态 60 s；**redis 由 `-n` 决定时长、且无预热**，两者重叠段见 §5 的窗口口径 |
-| throughput | 批次任务，`make clean` 起算到编译结束；1 次预热 + 5 次正式 |
+| throughput | 仅首轮预热。每次先执行 make clean，再单独计时并行编译过程。 |
 
 throughput 不补睡凑 60 s；`run_all.sh` 只在第 1 轮给它预热，其余轮次 `--warmup 0`，避免后几轮偏热压低 IQR。
 
@@ -274,27 +222,21 @@ echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo
 ```
 
 `run_all.sh` 会自行尝试设置这两项，并写进 `env-fingerprint.json` 的 `fixed_vars.applied`。
-**若最终结果是 `applied=partial`，先查 §10 再跑，不要带着 partial 跑正式数据。**
+**若最终结果是 `applied=partial`，按第 10 节排查并重新采集。该批结果不纳入正式统计。**
 
 ### 绑核
 
-**`0-15` 是 B 开发机（i9-14900HX，8P×HT + 16E）的实测值，不是通用常量。**
-methodology §2 写的是"本机实验统一使用 P 核全集 `0-15`"，换机器必须自己跑拓扑命令确定
-P 核全集。绑到 E 核或错误核上，`duration_s` / `cpu_util` / `p99` 全部失真，
-而且**事后无法从数据本身看出错在哪**。
+原评测机使用 i9-14900HX，8 个 P 核开启超线程，对应逻辑 CPU 0–15。换机时应重新核对拓扑。不同类型核心的组合会影响耗时、利用率与尾延迟，需在实验前固定并记录。
 
 不指定 `--cpuset` 时脚本按本机拓扑自动探测，判定顺序（前者优先）：
 
-1. `/sys/devices/cpu_core/cpus` —— Intel hybrid PMU 暴露的 P 核列表，最权威
+1. `/sys/devices/cpu_core/cpus` —— Intel hybrid PMU 暴露的 P 核列表，优先采用
 2. `cpufreq/cpuinfo_max_freq` 分簇 —— 取最高频簇（容差 5%）
-3. `lscpu -e` 的 MAXMHZ 分簇 —— cpufreq 不可用时的兜底
-4. 以上都取不到 —— 兜底绑**全部核（含 E 核）**，同时在 stderr 明确提示，指纹里记
+3. `lscpu -e` 的 MAXMHZ 分簇 —— cpufreq 不可用时采用
+4. 以上均不可用时，绑定**全部核（含 E 核）**，同时在 stderr 明确提示，指纹里记
    `cpuset_source=all_cpus_fallback`、`cpuset_proof.note` 标注"若本机为大小核则不可用"
 
-第 4 条**不是可接受的结局**，只是"不让脚本跑不起来"的兜底：在大小核机器上它等于绑错了核，
-指标会被 E 核拉偏且事后无法从数据本身看出。所以脚本会打印
-`[warn] 未取到 P/E 拓扑证据，已兜底绑全部核 …（含 E 核）`，
-看到这条就先去确认 P 核全集、再用 `--cpuset` 重跑，不要直接拿这批数据写报告。
+大小核平台出现该警告时，应核实 P 核编号并显式指定 `--cpuset` 重新采集。该批数据不纳入正式统计。
 
 单独查看本机结论与证据：
 
@@ -304,13 +246,11 @@ python3 eval/summarize.py cpuset --json           # 含来源、频率分簇、P
 python3 eval/summarize.py cpuset --expect 0-15    # 与本机实测不符时退出码 4
 ```
 
-`env-fingerprint.json` 会写入 `cpuset_proof` / `cpuset_source` /
-`cpuset_matches_detected`，报告可以直接引用"这 N 个核是怎么定出来的"。
-验收第 3 条据此判断，**不再比对字面 `0-15`**。
+通过 `env-fingerprint.json` 中的 `cpuset_proof`、`cpuset_source` 和 `cpuset_matches_detected` 核对选择依据。
 
 #### mixed 正式分核布局（2026-12-21 起）
 
-正式 mixed（A / B / adaptive 都适用）采用：**Redis 服务端 0–7、redis-benchmark 8–15、sysbench/预热/nginx 仍 0–15**。两组必须不相交、无共享 SMT 兄弟且都在 P 核 `--cpuset` 内；换机先按现场拓扑确认，不能直接照抄。
+正式 mixed（A / B / adaptive 都适用）采用：**Redis 服务端 0–7、redis-benchmark 8–15、sysbench/预热/nginx 仍 0–15**。两组必须不相交、无共享 SMT 兄弟且都在 P 核 `--cpuset` 内；换机先按现场拓扑确认，不能直接套用。
 
 先让 Redis 服务端实际亲和到 `0-7`（服务重启后要重做；想持久化可给 redis-server 加 systemd drop-in `CPUAffinity=0-7`）：
 
@@ -321,81 +261,52 @@ for tid in /proc/"$RPID"/task/*; do sudo taskset -pc 0-7 "${tid##*/}"; done
 grep -H Cpus_allowed_list /proc/"$RPID"/task/*/status   # 每个线程都应为 0-7
 ```
 
-`run_all.sh` 会在跑任何 workload 前校验分核拓扑；real 模式还会通过 Redis `INFO server` 校验 `redis-server` 所有线程的 `Cpus_allowed_list`，不匹配直接退出 4，不会等到 mixed 才失败。`taskset -pc <PID>` 只改主线程亲和，必须按上面循环覆盖 `/proc/$RPID/task/*` 的所有 TID（或通过 systemd 在启动前设 CPUAffinity）。
+`run_all.sh` 会在启动负载前校验分核拓扑；real 模式还会通过 Redis `INFO server` 校验 `redis-server` 所有线程的 `Cpus_allowed_list`，不匹配时以退出码 4 停止。`taskset -pc <PID>` 只改主线程亲和，必须按上面循环覆盖 `/proc/$RPID/task/*` 的所有 TID（或通过 systemd 在启动前设 CPUAffinity）。
 
-已核实拓扑、需要手工覆盖时用环境变量：
-
-```bash
-ACE_CPUSET=0-15 bash /mnt/d/ace-formal.sh a 5    # 会打印"未做拓扑校验"
-```
+需要手动指定 CPU 集合时，使用第 7 节的 `--cpuset` 参数。
 
 ---
 
-## 7. 开始采数
+## 7. 分组采集
 
-### 7.1 裸机最短路径（推荐）
+**自适应采集前提**　`run_all.sh --adaptive` 使用 `config/profiles/l2.yaml`。先将受测业务放入 `system.slice/ace-workload.scope`，核实业务进程归属，再按 [Observer 验收说明](../kernel/observer/L2-v08.md)检查连续窗口的 CPU 数据。脚本不创建该组。仅用 sleep 验证接口不能证明业务已入组。缺失目标组数据时，Agent 跳过该窗口的分类。整轮无决策时，日志校验失败。
 
-`/mnt/d/ace-formal.sh` 已把前置检查、服务幂等拉起、固定变量、验收串起来。开机后只需要：
+当前配置将四类负载映射到 default。保持默认调度可以是有效决策，需结合决策记录和 `scope_missing_windows` 判断。正式矩阵的 45 个样本采自 `f6e5b53`。使用当前配置重新采集时应另建批次。
 
-```bash
-mount -t ntfs3 -o rw /dev/nvme0n1p4 /mnt/d     # 已挂载可跳过
-sudo bash /mnt/d/ace-make-tree.sh               # 幂等：已是 600 会 SKIP
-bash /mnt/d/ace-formal.sh a 1                   # 先 1 轮试水，约 3 分钟
-bash /mnt/d/ace-formal.sh a 5                   # 试水通过再跑正式 5 轮，约 13 分钟
-```
+### 7.1 运行准备
 
-> **2026-12-21 分核布局提醒**：正式 mixed 需 `run_all.sh` 带 `--server-cpus 0-7 --client-cpus 8-15`，且 Redis 服务端所有线程先绑到 `0-7`（见上方 mixed 正式分核布局）。如果 `/mnt/d/ace-formal.sh` 还没把这两个参数透传给 `run_all.sh`，先更新该脚本，或直接按 §7.2 手工命令执行；省略参数会退回旧的单 cpuset 口径，不能作为正式 mixed 数据。
-
-树规模不符时脚本会 HOLD 并打印重建命令；不想手工跑第 2 行，可改成
-`bash /mnt/d/ace-formal.sh a 5 --rebuild-tree` 让它自己重建。
-
-**试水目录的命名与正式数据没有区别**，只有 `summary.json` 里的 `reps_found` 能区分。
-归档前按 `reps_found=1` 排除，或跑完立刻给目录名加 `-smoke` 后缀。脚本在 `reps < 5`
-时会主动打印这条提醒。
-
-### 7.2 手工逐条跑（不走 ace-formal.sh）
-
-先启动服务：
+在仓库根目录使用 Bash。提前核对负载服务、权限与第 6 节的 CPU 亲和性。原机使用下列布局。换机时需要同时调整总集合和两组子集，避免跨组共享物理核心。每次只执行一组，核对输出并确认恢复后再继续。单次试运行可将重复次数改为 1，独立保存。
 
 ```bash
-sudo systemctl start nginx redis-server
-sudo systemctl is-active nginx redis-server     # 两行都应为 active
-```
-
-三条基线与自适应依次跑，每档 5 轮：
-
-```bash
-cd <仓库目录>
-
-# 不写 --cpuset 时按本机拓扑自动探测 P 核全集（见 §6 绑核）。
-# 若本机 P 核恰好是 0-15，等价于显式 --cpuset 0-15；不同则自动用实测值。
-
-# mixed 分核参数（L2-bare 当前确认值；换机先核对本机拓扑）
+P_CPUSET=0-15
 SPLIT=(--server-cpus 0-7 --client-cpus 8-15)
-
-# 基线 A：原生 EEVDF（主结论基准）
-# harness 启动前检查 sched_ext state=disabled 且无 owner，否则退出 3
-./eval/run_all.sh --profile l2-bare --baseline a --mode real --reps 5 "${SPLIT[@]}"
-
-# 基线 B：固定单策略（harness 自动启动 scx_rusty 并只停止自己持有的 PID）
-# 不手工 `sudo scx_rusty &`，不 `pkill`；需要 root/加载权限以及 PATH 或 SCX_BIN_DIR 中有 scx_rusty
-sudo env SCX_BIN_DIR="${SCX_BIN_DIR:-}" ./eval/run_all.sh   --profile l2-bare --baseline b --mode real --reps 5 "${SPLIT[@]}"
-
-# 基线 C：openEuler 原生 6.6 EEVDF（仅 L2-stock/6.6 VM 兼容性附录；非 6.6 内核退出 3）
-# 6.6 裸机用 --profile l2-bare；6.6 虚机用 --profile l2-vm
-./eval/run_all.sh --profile l2-bare --baseline c --mode real --reps 5 "${SPLIT[@]}"
-
-# 自适应策略（第四条被测对象，需 policy_service 已监听 /run/ace/policy.sock）
-./eval/run_all.sh --profile l2-bare --baseline b --adaptive --mode real --reps 5 "${SPLIT[@]}"
 ```
 
-基线 C 的 6.6 只作兼容性对照，不进主结论；real 模式要求内核为 6.6，否则退出 3。结果目录段为 `c-6.6-eevdf-appendix`，`env-fingerprint.json` 与 `summary.json` 标记 `appendix=true`，不得与 L2-bare 主数据合并；若只能在虚机跑，还须标注「VM 兼容对照」，不得与 L2-bare 绝对值直接比较。`--adaptive` 是独立开关，不是第四条 `--baseline` 档位。
+### 7.2 主实验（6.12.119）
 
-`--adaptive` 行为：real 模式下 harness 在每个 workload×rep 前启动 `python3 -m agent.cli run --profile config/profiles/l2.yaml --interval 1 --log "$OUT/run-rep-<N>-<workload>/decisions.jsonl" --quiet`（只传 `--log`，不传 `--steps`）。workload 运行结束时检查 Agent 仍存活，随后 `kill -TERM` + `wait`：退出码 0=正常、130=interrupted、其他=failed（保留 `agent.stderr.log`）。再执行 `validate decisions` 并由 `eval/adaptive_lifecycle.py` 检查摘要：`data_quality.requested_windows == null`（计划停止）、`observed_windows`/`usable_windows` 为正且相对实际 `windows` 覆盖率不低于 0.80、`reportable == true`、`failed == 0`、`degraded == false`；任一项不满足写入 `lifecycle.json` 标记该轮 invalid，不得进入均值。异常早退（存活检查失败、非零退出码）、validate 失败或观测缺失仍判 invalid。trap 异常退出会向自建 Agent 发 SIGTERM，不留进程。skeleton 模式只检查 socket，不启动 Agent。
+以下三条命令分别运行默认、固定 Rusty 和自适应组。每组运行三类业务，每类重复 5 次。基线 B 需要真实调度器权限和可执行的 scx_rusty。自适应组还需真实策略服务监听 /run/ace/policy.sock。
 
-单档预计耗时：latency 与 mixed 各 `10s 预热 + 60s 稳态`，throughput 每轮约 3 s（含首轮预热，随源码树规模变化），5 轮合计约 12 分钟；四档合计约 50 分钟。
+```bash
+./eval/run_all.sh --profile l2-bare --baseline a --mode real --reps 5 --cpuset "$P_CPUSET" "${SPLIT[@]}"
+```
 
-跑测期间不要做其他重负载操作（不要开浏览器、不要同时编译、不要下载），否则数据作废。
+```bash
+sudo env SCX_BIN_DIR="${SCX_BIN_DIR:-}" ./eval/run_all.sh --profile l2-bare --baseline b --mode real --reps 5 --cpuset "$P_CPUSET" "${SPLIT[@]}"
+```
+
+```bash
+./eval/run_all.sh --profile l2-bare --baseline b --adaptive --mode real --reps 5 --cpuset "$P_CPUSET" "${SPLIT[@]}"
+```
+
+自适应模式下，每轮独立启动 Agent。负载结束时检查其是否存活，随后发送 SIGTERM 并核对退出状态、决策日志和观测覆盖率。详见[运行说明](README-运行说明.md)第 6 节。
+
+### 7.3 基线 C（原生 6.6）
+
+单独启动原生内核，再次检查前置条件并设置第 7.1 节变量。每类业务 5 次，合计 15 个样本，不启动 Agent。结果标记 `appendix=true`，单独统计。
+
+```bash
+./eval/run_all.sh --profile l2-bare --baseline c --mode real --reps 5 --cpuset "$P_CPUSET" "${SPLIT[@]}"
+```
 
 ---
 
@@ -414,12 +325,12 @@ results/<YYYYMMDD-HHMMSS>-<profile>-<workload>-<policy-or-adaptive>/
 │   ├── agent.stderr.log     Agent 标准错误（failed 时保留排查）
 │   └── validate.log         validate decisions 输出
 ├── summary.json             跨轮汇总（中位数 + IQR + agent_rounds 等）
-└── *.png                    该 workload 的图
+└── *.png                    满足绘图条件时生成的图表
 ```
 
 **一次 `run_all.sh` 产出 3 个目录**（延迟 / 吞吐 / 混合各一个），不是 1 个。
-每个目录自带 `env-fingerprint.json`，三个 workload 的指纹应一致；不一致说明中途环境变了。
-adaptive 的 invalid 轮次列入 `agent_invalid_rounds` 并通过 `reps_excluded_invalid` 从均值与 Agent 聚合中排除；`agent_rounds_valid` 只计可并入轮次。
+核对各目录的环境指纹。内核、CPU 布局和控制变量应符合实验设计，策略、负载名及时间等字段按实际运行记录。
+adaptive 的 invalid 轮次列入 `agent_invalid_rounds` 并通过 `reps_excluded_invalid` 从统计与 Agent 聚合中排除；`agent_rounds_valid` 只计可并入轮次。
 
 目录名最后一段 `<policy-or-adaptive>` 同时标明基线：
 
@@ -437,10 +348,9 @@ adaptive 的 invalid 轮次列入 `agent_invalid_rounds` 并通过 `reps_exclude
 ### 9.1 回传前自查
 
 ```bash
-# 每个 workload 一个结果目录：把 WL 依次换成 latency / throughput / mixed 各查一遍
-WL=throughput
-D=$(ls -d results/2026*-l2-bare-*-${WL}-* | tail -1)
-echo "结果目录: $D"
+# 按终端记录逐一指定本批次的三个结果目录
+read -r -p '本轮结果目录 ' D
+test -f "$D/summary.json" && test -f "$D/env-fingerprint.json"
 
 # 1. 环境指纹（在 env-fingerprint.json）
 python3 -c "
@@ -472,13 +382,12 @@ print('reps     =', d.get('reps_found'), '/', d.get('reps_expected'))
 "
 ```
 
-两个文件的分工：`env-fingerprint.json` 记录**机器是什么样**，`summary.json` 记录**这次跑成什么样**。
+`env-fingerprint.json` 记录评测环境，`summary.json` 记录执行状态与统计结果。
 验收时两个都要看。
 
-### 9.2 环境是否变过：四个增量字段
+### 9.2 环境一致性
 
-内核版本与 gcc 版本相同，不代表两次开机之间环境没变。下列四组字段记录"会改变结果、
-但不在固定变量里"的东西（均为此前缺失、2026-12-14 补上）：
+除内核和编译器外，还需核对以下配置。
 
 | 字段 | 取值来源 | 变了会让什么失真 |
 |---|---|---|
@@ -500,9 +409,7 @@ print('state   =', d.get('system_state'))
 
 `scx_version` 按 `SCX_BIN_DIR/<target_policy>` 或 PATH 解析调度器二进制，不再把已安装的 `scx_rusty` 记成 `not-installed`；同组新增 `scx_binary`（真实路径 + 完整 sha256）。
 
-`system_state` 三项若为 `irqbalance=active`、THP=`always` 或 performance 系 tuned profile，
-`ace-formal.sh` 前置检查会打 `WARN` 但**不中断采集**——停服务属于改变测量条件，
-仍需团队确认是否统一关闭（当前只记录状态，未修复）。
+记录 irqbalance、THP 和 tuned 状态，保持同组测量条件一致。
 
 # 4. 构建可复现证据（在 env-fingerprint.json）
 
@@ -530,40 +437,28 @@ print('values =', m.get('values'))
 "
 ```
 
-判定：中位数 <1 s 或 IQR/中位数 >10% 时，先扩大源码树或调整 N 后重跑，不改计时方式、不补睡。
+若耗时或波动异常，先复核编译树摘要、并行度、系统负载与原始日志。
 
-### 9.2 验收门槛
+### 9.3 主实验验收条件
 
-数据必须同时满足以下 6 条，缺一条打回重跑：
+以下检查适用于 6.12.119 正式矩阵。基线 C 单独核验原生 6.6 版本与附录标记。
 
-| # | 条件 | 查哪个文件 | 不满足说明什么 |
+| # | 条件 | 核验文件 | 未满足时的影响 |
 |---|---|---|---|
 | 1 | `env-fingerprint.json` 存在且 `kernel` 非空 | fingerprint | 缺少环境记录，数据无法归因 |
-| 2 | `kernel` = `6.12.119` | fingerprint | 跑错内核，环境不对 |
-| 3 | `cpuset` = 本机 P 核全集，且 `cpuset_matches_detected=true` | fingerprint | 没绑 P 核会被 E 核拉低；照抄 B 机的 0-15 会与本机探测不符 |
+| 2 | `kernel` = `6.12.119` | fingerprint | 内核与主实验环境不一致 |
+| 3 | `cpuset` = 本机 P 核全集，且 `cpuset_matches_detected=true` | fingerprint | 绑核范围与目标拓扑不一致，需复核 P 核编号 |
 | 3a | 采用分核时 `mixed_placement` 与现场 `server/client/sysbench` 一致 | fingerprint / summary | Redis 服务端未绑到 server 组或跨目录配置漂移，mixed 口径不成立 |
-| 4 | `fixed_vars.applied` = `true` | summary | governor / turbo 没设上，数据不可比 |
+| 4 | `fixed_vars.applied` = `true` | summary | 固定变量未满足，不能直接比较 |
 | 5 | `reps_found` = `reps_expected` = 5 | summary | 轮次不全，中位数不可靠 |
 | 6 | `measured` = `true` 且 `status` = `measured` | summary | 数据是占位或未测出 |
 
 `applied` 为 `partial` 时，`fixed_vars.notes` 会写明原因（例如 `no cpufreq interface`）。
-先按 §10 排查；确实改不了的，回执里注明，**不要手工修改 JSON**。
+自适应各轮还需核对生命周期、决策有效性、缺窗计数和质量告警。保留原始记录，并在报告中注明排除原因。
 
-### 9.3 打包回传
+### 9.4 结果归档
 
-压缩包名与结果目录中的 `l2-bare` 沿用 `--profile l2-bare` 参数名，对应 L2-bare 数据机。
-
-```bash
-tar czf "ace-l2-bare-$(date +%Y%m%d).tar.gz" results/2026*-l2-bare-*/
-sha256sum "ace-l2-bare-$(date +%Y%m%d).tar.gz"
-```
-
-回执需包含：
-
-1. 压缩包与 SHA256 校验值
-2. §0 记录的内核版本、核数、CPU 型号
-3. §9.2 五项验收条件的实际值
-4. 跑测期间是否做过其他重负载操作（如无，写「无」）
+仅收录本批次的结果目录，避免合并不同内核、试运行或其他批次。记录命令、版本、CPU 拓扑、环境变化、原始数据和文件摘要。按[评测总览](README.md)第 9 节复算并核对各组样本数。
 
 ---
 
@@ -579,14 +474,12 @@ sha256sum "ace-l2-bare-$(date +%Y%m%d).tar.gz"
 | `E_SRCTREE` | 前置 | 编译树不存在。做 §4 |
 | `E_PARSE: cannot find latency percentiles` | 解析 | wrk2 版本不符预期。核对 `wrk2` 二进制 `sha256` 与构建记录，必要时按 §2.1 重编 |
 | `E_PARSE: cannot parse redis-benchmark output` | 解析 | redis 版本不符预期。`redis-benchmark --version` 记录版本后反馈 |
-| `E_POLICY: --adaptive requires policy_service` | 前置 | 自适应跑测需要 policy socket。确认服务已启动，或去掉 `--adaptive` |
+| `E_POLICY: --adaptive requires policy_service` | 前置 | 确认策略服务已启动且套接字可访问，再执行自适应测试 |
 | `invalid --profile` | 参数 | 只接受 `l1` / `l2-bare` / `l2-vm`，裸机数据机用 `l2-bare`。旧值 `l3` 可用但告警；`l2` 不再接受 |
 | `E_PROFILE: --profile ... 与本机形态不符` | 参数 | profile 标签与本机 `virtualization` 不一致。裸机应为 `none`；在 VM 内须用 `l2-vm` |
-| `applied=partial` | 环境 | governor/turbo 没设上。先 `sudo cpupower frequency-set -g performance` 手工设置再重跑 |
-| `nvidia`/`nouveau` 相关警告 | 忽略 | 与本次测量无关 |
+| `applied=partial` | 环境 | 根据 `fixed_vars.notes` 分别排查调频策略和 Turbo 状态，满足第 6 节条件后再采集 |
 
-报错先归类（依赖 / 服务 / 前置 / 解析 / 参数 / 环境），再看处理列。
-`E_PARSE` 类不要凭经验改脚本里的正则，先记录工具版本反馈。
+发生解析错误时，保存原始输出和工具版本，确认差异原因后再决定是否重新采集。
 
 ---
 
@@ -604,37 +497,32 @@ sha256sum "ace-l2-bare-$(date +%Y%m%d).tar.gz"
 **固定变量设置失败不占用退出码**：`apply_fixed_vars` 只把 `fixed_vars.applied` 降级为
 `partial` 并继续（虚机无 cpufreq 就属于这种情况），脚本不会因此中断。
 
-**`mode=real` 单项负载失败时的真实行为**（与 skeleton 完全相反，必须看清）：
-
-- **立即终止整批**，以该负载的退出码退出（4 / 5 / 6）。**没有重试、没有跳过**——
-  real 失败几乎都是系统性的（依赖没装、nginx 没起、wrk2 参数不对），继续跑后面两个
-  负载只会把白跑时间拉长，而缺一轮的数据本来就要重跑。
-- **这一轮不写 `parts/rep-N.json`，也不写 `raw/rep-N.json`**。`_emit.py` 在 runner
-  非零返回时直接 `return rc`，一个字节都不落盘。所以**不存在"失败但留下 `measured=false`
-  记录"的中间态**——事后去找那个文件是找不到的，只有一个退出码。
-- 失败时 `run_all.sh` 会打印 `[fail] workload=<wl> rep=<N> 退出码=<rc>` 以及
-  "本次已完成 X/3 个 workload"，用它定位停在哪、哪些目录已经产出。
-
-`skeleton` 模式不执行任何负载，它的 `measured=false` 是**占位标记**，不代表失败。
+真实负载失败时，脚本报告负载名称、轮次、返回码和已完成的业务数，随后停止。检查原始日志和已生成文件，未完成轮次不得作为有效样本。流程检查模式 `skeleton` 的占位数据标记为 `measured=false`。
 
 ---
 
 ## 12. 变更记录
 
-| 日期 | 变更 |
+### 12.1 评测程序与手册
+
+| 日期 | 主要变化 |
 |---|---|
-| 2026-12-13 | 口径更新至团队仓 methodology v0.2：主数据改为 L2-bare，补基线 C，`--profile l3` 说明 |
-| 2026-12-14 | `--profile` 取值改为与 v0.2 层级名同名：`l2-bare` / `l2-vm` / `l1`。旧值 `l3` 按 `l2-bare` 处理并告警，`l2` 不再接受。real 模式新增 profile 与 `virtualization` 一致性校验（`E_PROFILE`）。变更前的结果目录（如 `results/20261214-l3-ba-*`）与压缩包 `ace-l3-*.tar.gz` 保留原参数名，不追溯改名 |
-| 2026-12-14 | 对齐 methodology §5 修订：throughput 改为批次计时、1 次预热 + 5 次正式（`run_all.sh` 仅首轮预热），`cpu_util` 标注 system-wide 并新增 `cpu_busy_cores` / `cpuset_cores` / `total_cores`；fingerprint 新增 `gcc_version`、`build_tree`、`p_core_proof` |
-| 2026-12-14 | 结果目录改为 methodology v0.3 §8 布局：**每个 workload 一个目录** `results/<date>-<profile>-<workload>-<policy-or-adaptive>/`，一次 run_all 产出 3 个目录；`raw/rep-<N>.json` 只含该 workload（不再三段合并）；新增 `--policy` 参数；adaptive 轮次的证据固定落 `run-rep-<N>/{decisions.jsonl,agent-summary.json}`；`summary.json` 新增 `workload` / `agent_rounds` / `agent_reportable` / `agent_invalid_rounds` / `agent_round_details`；文档里不存在的 `summary.csv` 已删除 |
-| 2026-12-14 | 编译树 200 → **600 个 C 文件**（200 的树实测单轮仅 3.03 s，固定开销占 2%）；`throughput` 的 `jobs` 改为取 **cpuset 核数**（原取全机 32 核，绑 16 核时属 2× 超订）。配套新增 `ace-make-tree.sh` 幂等重建脚本，`ace-formal.sh` 增 `--rebuild-tree`，§4 补一条命令入口、§7 拆出裸机最短路径 |
-| 2026-12-14 21:25 | 文案一致性修正（不改执行路径）：`--cpuset` 帮助与头部注释去掉"按 nproc 取全核"的旧口径；退出码表按真实出口重写（4 = 负载依赖/源树，固定变量失败不占码，补 6 = 解析失败）；methodology 引用改为只写章节号、不写版本号；参数行与产物清单补全（`*.png`、`-h/--help`）；`.gitignore` 范围表述纠正；`_env.sh` 中无调用方的 `resolve_cpuset()` 删除 |
-| 2026-12-14 21:46 | 修正"兜底绑全核"静默通过：`summarize.py cpuset` 在无 P/E 证据时**正常返回**全核，原先 `run_all.sh` 只在"探测返回空"才告警，导致大小核机器上会静默绑 E 核。改为一次 `--json` 同时取 `cpuset`+`source`，`source=all_cpus_fallback` 时打印 `[warn] 未取到 P/E 拓扑证据…`，取不到输出另记 `nproc_fallback` 并告警（**新增 stderr 提示，不改数据格式**）；help 与 §6 第 4 条同步改写。`summary.json` 指标分流注释按 skeleton 实况更正（全 `None` 时口径标记以空桶留在 `metrics`、`metric_labels` 为 `{}`） |
-| 2026-12-14 22:05 | **改度量口径（A 未跑，三套数据同算法）**：`latency` 的 p99/p999 从"取第一个 ≥ 目标分位的整行"（上界估计，偏高幅度随尾部斜率变化，A/B 不可拆）改为**按 `TotalCount` 在相邻采样点间线性插值**；命中采样点时结果与旧实现完全一致。p50/p99/p999 任一缺失即报 `E_PARSE`（原先只校验 p50，p99/p999 缺失仍写 `measured=true`，验收只看 measured 会放行）。`_emit.py` 的 real 路径新增**指标键与 `METRIC_FIELDS` 强制比对**（不一致返 6）；`E_RUNNER` 返回码 3 → **4**（3 的语义是 profile/形态不符，runner 丢失属依赖缺失）。`run_all.sh` 失败时补 `[fail] workload/rep/退出码 + 已完成 X/3` 摘要，**fail-fast 语义不变**。README §11 按 real 的真实行为改写（原句承诺"记为 measured=false"，而 `_emit.py` 失败时不落盘） |
-| 2026-12-14 22:30 | `mixed` 按其真实行为改写（**不改指标键、不改产物格式**）：① 文档原写"mixed 也是预热 10 s + 稳态 60 s"，实际 redis 半边无预热、时长由 `-n` 决定，改为 §5 的三窗口对照表（`T_sb` / `T_r` / 重叠段），并写明 `ctx_switch_count` 覆盖全窗口、含 sysbench 单负载段、重叠段无采样点因而不可拆分，只能作趋势参考；② `redis-benchmark -n` 是**每测试项**次数（`-t set,get` 合计 2M），此前按 1M 理解；③ 解析器改为按 `SET:`/`GET:` 前缀分别取值，**缺 GET 行即 `E_PARSE`**（原实现取最后一行，GET 缺失或 `p50=-nan` 时会静默把 SET 数值记成 GET），SET 数值打到 stderr 供交叉核对；④ 删除 docstring 里非 `-q` 真实格式的示例行，`mixed.sh` 头注释的"p99"改为 p50。固定窗口与 SET/GET 分字段属口径变更，待团队确认 |
-| 2026-12-14 23:30 | 环境与时间证据补全（**不改指标键、不改产物格式、schema_version 仍 0.2**）：① `_emit.py` 的 `started_at` 改为在 runner 启动**之前**取时刻（旧实现写在 payload 字面量里，而 payload 在负载跑完后才构造，记的其实是结束时间），新增 `finished_at` 与 `elapsed_wall_s`；skeleton 占位同步补两键（`null`）。② 指纹新增四组增量字段：`kernel_cmdline`、`tool_versions`（nginx/wrk2/redis-server/redis-benchmark/sysbench/make/cpupower）、`nginx_config`（`worker_processes` + 配置全文 sha256）、`system_state`（irqbalance/tuned/THP）。③ `ace-formal.sh` 前置检查打印三项干扰项当前值，异常时 `WARN` 但**不阻断采集**（停服务属改变测量条件，需团队确认）。④ §9.2 新增字段说明，复现说明附录 A.1 同步 |
-| 2026-12-15 | 评审口径同步：① 版本引用改为 methodology v0.5 / interface v0.6；② `cpu_util_scope` 产出改为 `"system-wide"`（旧值 `"system"` 汇总时归一）；③ `wrk2` 版本记录改为 banner 版本行 + 二进制 `sha256:<前12位>`（不判 `--version` 退出码，取输出里第一条 `wrk` 开头的 banner）；④ `--adaptive` 明确只检查 socket 并聚合已有 `run-*` 每轮摘要（`run-01` / `run-rep-<N>`），不启动 Agent，端到端归 Issue #20 未关闭前不得按已验收；⑤ 删除 §11.1 自检声明（该脚本不随本手册交付），清理不存在的文档引用；⑥ `summarize.py` 每轮摘要扫描由 `run-rep-*` 放宽为 `run-*`（以含 `agent-summary.json` 或 `decisions.jsonl` 的目录为轮次目录，无关目录不计） |
-| 2026-12-18 | #20 P0-1/P0-2：adaptive real 每 workload×rep 自动启停 Agent，落 `run-rep-<N>-<workload>/`，记录 `lifecycle.json`（存活/退出码/validate/摘要门禁），invalid 轮不入均值；基线 C 仅 6.6、目录段加 `-appendix`、fingerprint/summary 标 `appendix=true`；schema/旧布局兼容不变 |
-| 2026-12-21 | 正式 mixed 采用 A2 分核布局：`run_all.sh` 新增 `--server-cpus`/`--client-cpus`（须成对、不相交、无共享 SMT 兄弟、落在 `--cpuset` 内），sysbench/预热/nginx 仍用 `--cpuset`；`run_mixed.py` 给 redis-benchmark 单独 `taskset`，并通过 Redis `INFO server` + `/proc/PID/task/*/status` 校验 redis-server 全线程亲和；`run_all.sh` 在跑任何 workload 前预检（real 含 Redis 亲和），不匹配退出 4；`env-fingerprint.json` / `summary.json` 新增 `mixed_placement`，`compare_results.py` 将其纳入跨目录漂移检查；省略两项参数时保持旧单 cpuset 行为 |
-| 2026-12-18 | Issue #12/#20 口径与基线状态检查：latency 字段 `timeout_rate` → `error_rate = non2xx / requests`，新增 `socket_timeout_count`（解析 wrk2 `Socket errors`）；`run_all.sh` real 模式新增基线 A `sched_ext=disabled` 检查、基线 B 自动启动/校验/仅停止自己 PID 的 `--policy` 调度器；fingerprint 新增 `sched_ext_ops` / `target_policy`；mixed v1 与系统干扰项目标状态写入 methodology |
-| 2026-12-20 | 指纹三处修正（不改指标键）：`scx_version` 支持 `SCX_BIN_DIR` 并新增 `scx_binary`（路径 + sha256）；`tool_versions.wrk2` 解析并哈希真实 ELF（跳过诊断 PATH 包装脚本），支持 `ACE_WRK2_BIN`；`nginx_config` 从运行中 nginx master 的 `-c` 读取实际私有配置（新增 `config_path`），避免误记系统默认配置 |
+| 2026-12-13 至 12-14 | 确定裸机主数据与附录边界。按业务独立存放结果，统一编译树规模、绑核检查、延迟分位插值与失败处理。 |
+| 2026-12-15 至 12-18 | 补充 HTTP 错误率、超时统计、基线状态检查和逐轮 Agent 日志。 |
+| 2026-12-20 | 校正调度器与 wrk2 二进制识别，记录运行中 nginx 的实际配置。 |
+| 2026-12-21 | 新增 Redis 服务端与压测客户端分核参数，校验线程亲和性和跨组拓扑。 |
+| 2026-12-21 | `a820e38` 增加跨基线汇总与 mixed 专项审计。前者复算正式矩阵，后者核对独立诊断包。 |
+| 2026-12-21 | `0f27cb1` 增加计划停止检查。负载结束时核验 Agent 存活，结合退出码、决策校验和观测覆盖率判定本轮是否有效。 |
+
+### 12.2 影响复现的配置与证据更新
+
+以下日期按仓库提交记录列出。实验采集时间和实测版本以[各批次归档](../docs/experiments/README.md)为准。
+
+| 日期 | 关联变更与复现影响 |
+|---|---|
+| 2026-12-22 | `b0ed55f`、`7579db0` 分别归档 6.12 正式矩阵 45 个样本和原生 6.6 兼容对照 15 个样本。两批独立统计。 |
+| 2026-12-22 | `349fdaa` 启用工作负载组分类。使用当前 L2 配置时需核对业务实际入组和局部 CPU 观测，见 §7。 |
+| 2026-12-23 | `03ef00c` 同步接口契约 v0.8。`2cfa347` 将 L2 四类策略映射到 default。当前配置与正式采集版本 `f6e5b53` 不同。 |
+| 2026-12-24 | `946f58e` 归档 Observer 五窗、网络探针及 R2 回收复验。R2 的强制终止记录与后续 R3.1 正常退出记录须分别引用。 |
+| 2026-12-26 | `e625b1e`、`6c2781d` 补齐 D7、cgroup、B4 和 Route B 验收材料。两份报告引用同一批 60 次 HTTP 测量。 |
+| 2026-12-26 | `c547c91` 补充两池隔离、LAVD 六对对照及 R3.1 回收明细，增加实验导航和归档文件换行保护。 |

@@ -1,18 +1,22 @@
-# 评测线执行说明（L2-bare 主数据）
+# 评测运行说明与验收标准
 
-版本：2026-12-15。依据 `docs/methodology.md` v0.5、`docs/interface.md` v0.6 与 Issue #12。任何未执行的步骤均标记 BLOCKED，不得用模拟结果代替实测。
+**适用版本**　`66f7ac7`（2026-12-26）。评测方法见 [methodology v0.5](../docs/methodology.md)，联调契约见 [interface v0.8](../docs/interface.md)。
+
+**自适应采集前提**　`run_all.sh --adaptive` 使用 `config/profiles/l2.yaml`。先将受测业务放入 `system.slice/ace-workload.scope`，核实业务进程归属，再按 [Observer 验收说明](../kernel/observer/L2-v08.md)检查连续窗口的 CPU 数据。脚本不创建该组。仅用 sleep 验证接口不能证明业务已入组。缺失目标组数据时，Agent 跳过该窗口的分类。整轮无决策时，日志校验失败。
+
+当前配置将四类负载映射到 default。保持默认调度可以是有效决策，需结合决策记录和 `scope_missing_windows` 判断。正式矩阵的 45 个样本采自 `f6e5b53`。使用当前配置重新采集时应另建批次。
 
 ## 0. 环境边界
 
 | 环境 | 系统 | 用途 | 结果等级 |
 | --- | --- | --- | --- |
-| L2-bare | openEuler 24.03-SP3 + Linux 6.12.119 裸机 | 正式三基线与自适应主数据、D7/A3 真机验收 | 主数据 |
+| L2-bare | openEuler 24.03-SP3 + Linux 6.12.119 裸机 | 默认、固定 Rusty 与自适应三组性能及真机功能验收 | 主数据 |
 | L2-vm | openEuler 24.03-SP3 + Linux 6.12.119 OVA | 预演、三类 workload 冒烟 | 趋势参考 |
-| L2-stock | openEuler 24.03-SP3 原生 6.6 | E_NOT_SUPPORTED 与降级兼容 | 兼容性证据 |
+| L2-stock | openEuler 24.03-SP3 原生 6.6 | 裸机基线 C 对照、虚机不支持策略与降级验证 | 兼容性证据 |
 | L3 | Ubuntu 26.04 + Linux 6.12.119 | 单 workload × 1 次跨发行版 smoke | 附录 |
-| L1 | Docker（由 B 维护） | 功能闭环与契约测试 | 趋势参考 |
+| L1 | Docker | 功能闭环与契约测试 | 趋势参考 |
 
-主性能数据只能来自 C 的 L2-bare 裸机。L2-vm、L3 不能替代 L2-bare。若 L2-bare 未就绪，Issue #12 对应项标记 BLOCKED 并说明原因。
+正式性能数据仅采自 L2-bare 裸机。若环境不满足条件，应停止正式采集并记录原因。
 
 ## 1. 执行前确认：数据机指纹
 
@@ -37,11 +41,11 @@ command -v scx_simple || true
 command -v scx_rusty || true
 ~~~
 
-L2-bare 预期：openEuler 24.03-SP3、内核 6.12.119（可带发行版后缀）、BTF 可读、cgroup v2 可用、sched_ext 初始状态 disabled，且具备 scx_simple 与 scx_rusty。把 CPU 型号、逻辑 CPU 数、物理核/线程拓扑、内存、Swap、governor、turbo、scx 版本写入 Issue #12。
+L2-bare 预期：openEuler 24.03-SP3、内核 6.12.119（可带发行版后缀）、BTF 可读、cgroup v2 可用、sched_ext 初始状态 disabled，且具备 scx_simple 与 scx_rusty。将 CPU 型号、逻辑 CPU 数、物理核/线程拓扑、内存、Swap、governor、turbo、scx 版本写入环境记录。
 
 ## 2. 绑核与固定变量
 
-**禁止照抄其他机器的 0-15。** 先用 lscpu 与 thread_siblings_list 确认本机 P-core 对应的逻辑 CPU：
+**禁止直接套用其他机器的 0-15。** 先用 lscpu 与 thread_siblings_list 确认本机 P-core 对应的逻辑 CPU：
 
 ~~~bash
 lscpu -e=CPU,CORE,SOCKET,MAXMHZ,MINMHZ
@@ -58,7 +62,7 @@ echo "P_CPUSET=$P_CPUSET"
 taskset -c "$P_CPUSET" true
 ~~~
 
-workload、Agent、observer、policy_service 必须使用同一集合；绑核集合改变后，整组 A/B/adaptive 基线必须重跑。
+同一组对照应保持业务绑核和服务部署一致。Redis 服务端与压测客户端使用互不重叠的 CPU 子集。Agent 配置中的 cpuset 不能代替进程亲和性设置。
 
 ~~~bash
 sudo cpupower frequency-set -g performance
@@ -68,7 +72,7 @@ grep -E 'MemAvailable|SwapTotal|SwapFree' /proc/meminfo
 swapon --show
 ~~~
 
-要求：governor=performance、Turbo 关闭、SwapUsed=0、空闲内存保留 4–6 GiB，并记录散热/温度。若 cpufreq 不存在或无法关闭 Turbo，记录原因并标记 BLOCKED/待确认；不能只凭 runner 的 fixed_vars.applied=true 判定全部固定变量合格。
+要求：governor=performance、Turbo 关闭、SwapUsed=0、空闲内存保留 4–6 GiB，并记录散热/温度。若 cpufreq 不存在或无法关闭 Turbo，记录原因并暂停正式采集；不能只凭 runner 的 fixed_vars.applied=true 判定全部固定变量合格。
 
 ## 3. workload 依赖与准备
 
@@ -91,24 +95,25 @@ sudo apt install -y build-essential make gcc git jq bc \
 
 ### 3.1 wrk2
 
-~~~bash
+(
 cd /tmp
 git clone https://github.com/giltene/wrk2.git
 cd wrk2
 make -j"$(nproc)"
 sudo cp wrk /usr/local/bin/wrk2
 wrk2 --help 2>&1 | head -n 3
+)
 ~~~
 
 若缺少 OpenSSL/zlib 开发头文件：Ubuntu 安装 libssl-dev、zlib1g-dev；openEuler 按启用仓库安装 openssl-devel、zlib-devel 后重新编译。
 
 ### 3.2 throughput 固定源码树
 
-默认目录 /usr/src/ace-build-tree，可用 ACE_BUILD_TREE 指定。目录不存在或没有 Makefile 时，runner 会以 E_SRCTREE 失败，不会跳过该负载。固定树为 **600 个 C 文件**（构建与重建命令见 `eval/README-执行手册.md` §4 与 `ace-make-tree.sh`；旧版 200 文件树实测单轮仅 3.03 s，固定开销占比过高，已弃用）。
+编译树默认位于 `/usr/src/ace-build-tree`，也可通过 `ACE_BUILD_TREE` 指定。按[执行手册](README-执行手册.md)第 4 节生成 600 个源文件。缺少目录或 Makefile 时，执行器返回 `E_SRCTREE`。
 
-源码树、gcc 版本和 jobs 必须在整组实验中保持一致。`throughput` 的 `jobs` 取 `--cpuset` 内的逻辑 CPU 数（绑 16 核即 `-j16`），不取全机核数；正式跑测前核对 stdout 中的 `jobs=` 与 cpuset 核数一致。
+源码树、gcc 版本和 jobs 必须在整组实验中保持一致。`throughput` 的 `jobs` 取 `--cpuset` 内的逻辑 CPU 数（绑 16 核即 `-j16`），不取全机核数；正式采集前核对 stdout 中的 `jobs=` 与 cpuset 核数一致。
 
-## 4. P1-0：A3 / D7 真机前置验收
+## 4. 观测与策略切换验收（6.12.119）
 
 ### 4.1 A3 observer
 
@@ -127,10 +132,12 @@ sudo systemctl status ace-observer --no-pager
 ~~~bash
 wc -l /var/lib/ace/observations.jsonl
 tail -n 3 /var/lib/ace/observations.jsonl
-python3 -m agent.cli validate observations /var/lib/ace/observations.jsonl
+python3 kernel/observer/capture_scope.py scope-out
+python3 -m agent.cli validate observations scope-out/observations.jsonl \
+  --require-cgroups --cgroup-name ace-workload.scope
 ~~~
 
-要求：约 30 秒新增约 30 行、window_ms=1000、ts 严格递增、校验退出码 0。cgroups 必须非空；若目标 cgroup 不可用，记录明确原因，不能写成 cgroup 观测已通过。
+执行前确认目标 scope 存在，输出目录 scope-out 尚未创建。五个新窗口应全部匹配目标组，时间戳递增，校验退出码为 0。具体步骤见 [Observer 验收说明](../kernel/observer/L2-v08.md)。
 
 ### 4.2 D7 真实调度器
 
@@ -166,26 +173,23 @@ sudo ACE_ENABLE_REAL_SCX=1 \
 
 ### 4.3 Agent D7 70 窗口联调
 
-config/profiles/l3-d7.yaml 默认 cpuset=0-15 是既有开发机配置，不保证适用于 C 的数据机。先复制到本地临时文件并把 cpuset 改为现场确认的 P_CPUSET，不要提交成全队默认值：
+以下示例验证 l3-d7 配置。复制配置后按本机拓扑核对 cpuset。保持真实策略服务在线，为每次验收使用独立日志目录。
 
 ~~~bash
-cp config/profiles/l3-d7.yaml /tmp/l3-d7-local.yaml
-# 编辑临时文件中的 cpuset 为本机 P_CPUSET
-mkdir -p results/p1-0
-python3 -m agent.cli run \
-  --profile /tmp/l3-d7-local.yaml \
-  --steps 70 --interval 1 \
-  --log results/p1-0/decisions.jsonl \
-  --summary-json results/p1-0/agent-summary.json \
-  --quiet
-python3 -m agent.cli validate decisions results/p1-0/decisions.jsonl
+D7_DIR=$(mktemp -d)
+cp config/profiles/l3-d7.yaml "$D7_DIR/profile.yaml"
+# 核对临时配置中的 cpuset 与本机拓扑后执行
+python3 -m agent.cli run --profile "$D7_DIR/profile.yaml" \
+  --steps 70 --interval 1 --log "$D7_DIR/decisions.jsonl" \
+  --summary-json "$D7_DIR/agent-summary.json" --quiet
+python3 -m agent.cli validate decisions "$D7_DIR/decisions.jsonl"
 ~~~
 
-要求：摘要 failed=0、degraded=false，决策日志校验退出码 0；核对 policy_to、apply.switch_ms 与 /status 的 ops/state/fallback。Mock/CI 不能替代真机证据。
+真实切换验收要求 `applied ≥ 1`、`failed=0`、`degraded=false` 且决策校验通过。核对目标策略、服务状态和内核读回。结束后按 D7 流程卸载，确认内核恢复 disabled、ops 为空。此要求专用于切换验收。
 
-## 5. 功能回归与三档冒烟
+## 5. 功能回归与环境分层
 
-按 Issue #12 记录命令、退出码、关键输出和日志路径：
+在仓库根目录执行以下检查，分别记录返回值。
 
 ~~~bash
 python3 -m unittest discover -s tests -v
@@ -195,18 +199,17 @@ ACE_POLICY_SOCK=/run/ace/policy.sock \
   python3 -m unittest tests.contract.test_backend -v
 ~~~
 
-- L1/Docker：引用 B 已通过的结果，不重复跑完整矩阵。
-- L2-vm：三类 workload 各 1 次 real smoke，仅记录趋势。
-- L2-bare：P1-0 前置条件满足后执行 1 次 smoke；要求 failed=0、degraded=false。
-- L2-stock：在 openEuler 原生 6.6 验证 E_NOT_SUPPORTED，l2-degraded 正常退出并记录 degraded=true；没有 6.6 环境时由 A 承接。
+- L1 与 L2-vm 用于功能验证，结果单独归档。
+- L2-bare 承担正式性能评测。建议先进行单次试运行，验证服务、采集和恢复流程。
+- L2-stock 验证原生 6.6 的业务兼容性。Agent 降级由独立的 B5 虚机实验验证，范围见[兼容性说明](../docs/experiments/README.md)。
 
-run_all.sh 一次执行会顺序跑 latency、throughput、mixed 三类 workload，每类各自 `--reps` 轮并产出独立结果目录；当前不支持只选其中一类。
+run_all.sh 一次执行依次执行 latency、throughput、mixed 三类 workload，每类各自 `--reps` 轮并产出独立结果目录；当前不支持只选其中一类。
 
 ## 6. 正式性能矩阵（只在 L2-bare）
 
 确认数据机指纹、P-core cpuset、governor、Turbo、Swap、内存余量和散热条件已记录。启动并检查 nginx、Redis；测试期间关闭 IDE、浏览器、VM、Docker build 等其他重负载。
 
-每条命令都跑三类 workload，每类各自 `--reps` 轮，产出三个独立结果目录（三目录布局）；不是"每个 rep 跑完整三段"。正式轮数为 5。
+每个实验组分别测量三类业务，每类重复 5 次，结果按业务分目录保存。
 
 ~~~bash
 # mixed 分核布局（L2-bare 当前确认值：Redis server 0-7 / redis-benchmark 8-15；换机先核对拓扑）
@@ -222,14 +225,13 @@ SPLIT=(--server-cpus 0-7 --client-cpus 8-15)
 sudo env SCX_BIN_DIR="${SCX_BIN_DIR:-}" ./eval/run_all.sh \
   --profile l2-bare --baseline b --mode real --reps 5 --cpuset "$P_CPUSET" "${SPLIT[@]}"
 
-# C：仅在 L2-stock（openEuler 原生 6.6）执行，作兼容性对照；6.6 VM 用 --profile l2-vm
-# 非 6.6 内核 real 模式退出 3；结果目录段 c-6.6-eevdf-appendix，summary/fingerprint 标 appendix=true
-./eval/run_all.sh --profile l2-bare --baseline c --mode real --reps 5 --cpuset "$P_CPUSET" "${SPLIT[@]}"
 ~~~
 
-基线 B 的 scheduler 由 harness 校验 `state=enabled` / `root/ops` 目标策略并在结束时只停止自己的 PID；不要手工 `pkill scx_*`。C 必须在 6.6 环境执行，不得在 6.12 上用 baseline c 伪装 6.6；C 的结果标记 `appendix=true`，不得与 L2-bare 主数据合并。
+基线 B 由脚本管理自有调度器。确认卸载且内核恢复 disabled 后，再启动下一组。
 
-### 自适应运行说明
+### 自适应组（仅 6.12.119 主实验环境）
+
+确认真实策略服务、工作负载组和 Observer 数据符合本文开头的要求后执行。
 
 ~~~bash
 ACE_POLICY_SOCK=/run/ace/policy.sock \
@@ -237,16 +239,25 @@ ACE_POLICY_SOCK=/run/ace/policy.sock \
   --mode real --reps 5 --cpuset "$P_CPUSET" --server-cpus 0-7 --client-cpus 8-15
 ~~~
 
-run_all.sh --adaptive --mode real 现在按 workload×rep 自动启动/停止 Agent：只传 `--log run-rep-<N>-<workload>/decisions.jsonl`，profile 固定 `config/profiles/l2.yaml`，不传 `--steps`，workload 结束后以 SIGTERM 计划停止。workload 结束时检查 Agent 仍存活，再 `kill -TERM` + `wait`：退出码 0=正常、130=interrupted、其他=failed（保留 `agent.stderr.log`）。每轮执行 `validate decisions` 并由 `eval/adaptive_lifecycle.py` 检查摘要：`data_quality.requested_windows == null`（计划停止）、`observed_windows`/`usable_windows` 为正且相对实际 `windows` 覆盖率不低于 0.80、`reportable == true`、`failed == 0`、`degraded == false`；任一项不满足写 `lifecycle.json` 标记该轮 invalid，不得进入均值。异常早退（存活检查失败、非零退出码）、validate 失败或观测缺失仍判 invalid。trap 异常退出会向自建 Agent 发 SIGTERM。skeleton 模式只检查 socket、不启动 Agent。
+run_all.sh --adaptive --mode real 现在按 workload×rep 自动启动/停止 Agent：只传 `--log run-rep-<N>-<workload>/decisions.jsonl`，profile 固定 `config/profiles/l2.yaml`，不传 `--steps`，workload 结束后以 SIGTERM 计划停止。workload 结束时检查 Agent 仍存活，再 `kill -TERM` + `wait`：退出码 0=正常、130=interrupted、其他=failed（保留 `agent.stderr.log`）。每轮执行 `validate decisions` 并由 `eval/adaptive_lifecycle.py` 检查摘要：`data_quality.requested_windows == null`（计划停止）、`observed_windows`/`usable_windows` 为正且相对实际 `windows` 覆盖率不低于 0.80、`reportable == true`、`failed == 0`、`degraded == false`；任一项不满足写 `lifecycle.json` 标记该轮 invalid，不得纳入汇总统计。异常早退（存活检查失败、非零退出码）、validate 失败或观测缺失仍判 invalid。trap 异常退出会向自建 Agent 发 SIGTERM。skeleton 模式只检查 socket、不启动 Agent。
 
-汇总仍兼容旧布局（结果目录根部、`run-01/`、`run-rep-<N>/`）；若缺失摘要，switch_count、degraded、failed 为 null 且 reportable/agent_reportable=false，不能声称自适应指标已验收；decisions.jsonl 未校验时 reportable 同样为 false（reportable_unverified=true）；仅显式 `--steps` 提前停止（windows < requested）或 lifecycle invalid 的轮次不是完整样本，不得与完整轮次合并统计；汇总会把 invalid 轮对应 rep 记入 `reps_excluded_invalid`，从性能均值与 Agent 聚合中排除。单独 70 窗口 D7 smoke 不等于完整性能矩阵。
+汇总仍兼容旧布局（结果目录根部、`run-01/`、`run-rep-<N>/`）；若缺失摘要，switch_count、degraded、failed 为 null 且 reportable/agent_reportable=false，不能声称自适应指标已验收；decisions.jsonl 未校验时 reportable 同样为 false（reportable_unverified=true）；仅显式 `--steps` 提前停止（windows < requested）或 lifecycle invalid 的轮次不是完整样本，不得与完整轮次合并统计；汇总会把 invalid 轮对应 rep 记入 `reps_excluded_invalid`，从性能统计与 Agent 聚合中排除。单独 70 窗口 D7 smoke 不等于完整性能矩阵。
+
+### 基线 C（仅原生 6.6）
+
+进入 6.6 环境后重新核实 CPU 拓扑、服务和分核布局。下例使用原评测机的实测编号。结果标记 `appendix=true`，独立归档。
+
+~~~bash
+./eval/run_all.sh --profile l2-bare --baseline c --mode real --reps 5 \
+  --cpuset 0-15 --server-cpus 0-7 --client-cpus 8-15
+~~~
 
 ## 7. L3 跨发行版附录（仅 1 workload × 1 次）
 
-L3 Ubuntu 只由 B 做一个 workload 的一次 smoke，标注“L3 跨发行版附录”，不跑 45 轮矩阵、不进入主结论。以下以 latency 为例；若团队另行指定 workload，以 Issue #12 为准。
+以下为 Ubuntu 环境的单次 HTTP 功能检查。目录单列为 L3 附录，不纳入正式矩阵。
 
 ~~~bash
-SMOKE_DIR="results/l2-bare-smoke-$(date +%Y%m%d-%H%M%S)"
+SMOKE_DIR="results/l3-appendix-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$SMOKE_DIR/parts"
 python3 eval/summarize.py fingerprint \
   --out "$SMOKE_DIR/env-fingerprint.json" \
@@ -284,28 +295,13 @@ PY
 
 正式五轮须 reps_found=5 且 reps_expected=5；同时手工核对 SwapUsed=0、实际 cpuset、governor、Turbo、CPU 型号和环境类型。fingerprint 在 runner 开始时采集，summary.fixed_vars 是 runner 尝试设置变量后的状态，两者要结合判断。
 
-只提交必要 JSON 和图表；不提交 OVA/qcow2、二进制、JSONL 长日志或大体积原始日志。证据目录留在目标机，并在 Issue 记录路径。
+## 9. 结果判读
 
-## 9. Issue #12 状态回执模板
+| 证据 | 核查要点 |
+|---|---|
+| 环境指纹 | 核对内核、拓扑、绑核、工具版本、服务配置和固定变量 |
+| 正式矩阵 | 3 类业务 × 3 组 × 5 次，共 45 个样本，保留质量告警 |
+| 兼容性附录 | 原生 6.6 仅使用默认调度，15 个样本单独统计 |
+| 自适应日志 | 核对观测覆盖、决策、状态和生命周期，区分策略保持、切换与回退 |
 
-| 项目 | 初始状态 | 证据 |
-| --- | --- | --- |
-| 数据机指纹 | BLOCKED | lscpu / free / cpupower / uname -r |
-| A3 observer | BLOCKED | JSONL 行数 + validate observations |
-| D7 simple→rusty→unload | BLOCKED | verify-d7-real.sh 输出与 evidence 目录 |
-| Agent 70 窗口 | BLOCKED | agent-summary.json + validate |
-| L2-bare 三基线 | BLOCKED | 三类 workload × 5 reps |
-| L2-vm 冒烟 | BLOCKED | 三类 workload × 1 rep |
-| L2-stock 兼容 | BLOCKED | E_NOT_SUPPORTED + degraded 日志 |
-| L3 附录 smoke | BLOCKED | 1 workload × 1 rep |
-
-将 BLOCKED 改为 PASS 前，必须有对应机器的真实命令输出和日志。CI、mock、skeleton 均不能替代真机证据。
-
-## 10. 当前已知限制
-
-1. run_all.sh 的 --profile 取值为 l1 / l2-bare / l2-vm；real 模式下校验与 systemd-detect-virt 一致，不符即 E_PROFILE（退出码 3）。旧值 l3 按 l2-bare 处理并告警，旧值 l2 直接拒绝（退出码 2）。
-2. run_all.sh --adaptive 在 skeleton 模式不启动 Agent；real 模式按 workload×rep 自动启停 Agent 并写 `lifecycle.json`。没有 agent-summary.json 时 switch_count/degraded/failed 为 null，reportable/agent_reportable=false。
-3. throughput runner 的 jobs 取 `--cpuset` 内的逻辑 CPU 数，与绑定集合一致；正式测试前核对 stdout 中的 `jobs=`，不得沿用全机核数。
-4. mixed runner 实际输出 redis_p50_us，不能将其写作 p99。
-5. 当前 runner 不生成 summary.csv，以 summary.json 和实际生成的 PNG 为准。
-6. 仓库 results/ 当前只有 .gitkeep，尚无已提交的正式实测结果。未跑项目继续标记 BLOCKED。
+[实验导航](../docs/experiments/README.md)提供实测批次与证据入口。[评测总览](README.md)第 9 节提供归档复算命令。保留原始输出及摘要，公开分发前核对机器标识、账号及系统日志。
